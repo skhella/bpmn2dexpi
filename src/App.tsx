@@ -21,7 +21,6 @@ import processXmlRaw from '../dexpi-schema-files/Process.xml?raw';
 import coreXmlRaw from '../dexpi-schema-files/Core.xml?raw';
 import tepExampleBpmn from '../examples/Tennessee_Eastman_Process.bpmn?raw';
 import { exportToNeo4j } from './utils/neo4jExporter';
-import { diagramFromHash, LINK_PARAM } from './utils/openFromLink';
 import type { Neo4jConfig } from './utils/neo4jExporter';
 import {
   isMaterialStatesContainer,
@@ -1323,29 +1322,6 @@ function App() {
     safeLocalSetItem(INTRO_SEEN_KEY, '1');
     setShowIntroGuide(false);
   };
-
-  // A diagram handed over in the link (#bpmn=…, see utils/openFromLink):
-  // loaded once the modeler is ready, like a BPMN file import, then the
-  // fragment is removed so a reload does not import it again.
-  const openedFromLink = useRef(false);
-  useEffect(() => {
-    if (!modeler || openedFromLink.current) return;
-    if (!new URLSearchParams(window.location.hash.replace(/^#/, '')).has(LINK_PARAM)) return;
-    openedFromLink.current = true;
-    const hash = window.location.hash;
-    try {
-      window.history.replaceState(null, '', window.location.pathname + window.location.search);
-    } catch { /* history not writable: the fragment stays, the import still runs once */ }
-    diagramFromHash(hash).then(async (xml) => {
-      if (!xml) return;
-      await loadBpmnXml(xml, 'Diagram opened from the link');
-      closeIntroGuide();
-    }).catch((err: Error) => {
-      setValidationError('Could not open the diagram from the link: ' + err.message);
-    });
-    // loadBpmnXml and closeIntroGuide are recreated each render; the ref keeps this to one run
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [modeler]);
 
   const handleLoadExample = async () => {
     await loadBpmnXml(tepExampleBpmn, 'Tennessee Eastman example loaded');
