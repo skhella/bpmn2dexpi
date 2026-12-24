@@ -17,7 +17,8 @@
  */
 
 import { DexpiProcessClassRegistry } from '../transformer/DexpiProcessClassRegistry';
-import processXmlRaw from '../../dexpi-schema-files/Process.xml?raw';
+// The newest Process model: it has every class of the older one as well.
+import processXmlRaw from '../../dexpi-schema-files/2.0.1/Process.xml?raw';
 
 // Build registry once at module load — synchronous, browser-safe (same approach
 // as DexpiRenderer / DexpiPropertiesPanel). Drives DEXPI-class classification
@@ -482,6 +483,11 @@ function readRefTargetUid(parent: Element, propertyName: string): string | undef
   return readRefTargetUids(parent, propertyName)[0];
 }
 
+/** Objects written in place under `<Components property="X">` of an element. */
+function composedObjects(parent: Element, property: string): Element[] {
+  return Array.from(parent.querySelectorAll(`:scope > Components[property="${property}"] > Object`));
+}
+
 /**
  * Parse DEXPI XML and extract graph data
  */
@@ -833,6 +839,21 @@ export function parseDexpiXml(xmlString: string): DexpiGraphData {
     }
   }
   
+  // DEXPI 2.0 keeps state types and compositions in collections of the
+  // ProcessModel and links them by reference; from 2.0.1 on each state
+  // contains its state type, and that its composition. Read both forms.
+  const materialStateObjects = Array.from(
+    processModel.querySelectorAll('Components[property="MaterialStates"] > Object'),
+  );
+  const stateTypeObjects = [
+    ...processModel.querySelectorAll('Components[property="MaterialStateTypes"] > Object'),
+    ...materialStateObjects.flatMap(state => composedObjects(state, 'State')),
+  ];
+  const compositionObjects = [
+    ...processModel.querySelectorAll('Components[property="Compositions"] > Object'),
+    ...stateTypeObjects.flatMap(type => composedObjects(type, 'Composition')),
+  ];
+
   // Parse Compositions — the per-stateType fraction vector lives here.
   // Each Composition Object holds Display + a single QualifiedValue
   // Components carrier whose property name encodes the basis
@@ -847,87 +868,78 @@ export function parseDexpiXml(xmlString: string): DexpiGraphData {
   // from MaterialStateType in Process.xml, and Display is a plain Data —
   // which are flattened onto the referencing MaterialStateType node.
   const compositionAttrsByUid = new Map<string, AttributeMap>();
-  const compositionsContainer = processModel.querySelector('Components[property="Compositions"]');
-  if (compositionsContainer) {
-    for (const compObj of Array.from(compositionsContainer.querySelectorAll(':scope > Object'))) {
-      const compId = compObj.getAttribute('id') || '';
-      compositionAttrsByUid.set(compId, extractAllAttributes(compObj));
-      // Identify the fractions carrier by canonical property name.
-      const moleCarrier = compObj.querySelector(':scope > Components[property="MoleFractiona"]')
-        ?? compObj.querySelector(':scope > Components[property="MoleFractions"]');
-      const massCarrier = compObj.querySelector(':scope > Components[property="MassFractions"]');
-      const carrier = moleCarrier ?? massCarrier;
-      if (!carrier) continue;
-      const basis: 'Mole' | 'Mass' = moleCarrier ? 'Mole' : 'Mass';
-      const qvObject = carrier.querySelector(':scope > Object[type="Core/QualifiedValue"]');
-      if (!qvObject) continue;
-      // The fraction values live inside the canonical
-      // <Data property="Value"><AggregatedDataValue type="…PhysicalQuantityVector">
-      // <Data property="Values"><Double>…</Double></Data>…</AggregatedDataValue>.
-      // bpmn2dexpi writes one <Data property="Values"> per component; the
-      // Semantum export packs all <Double> children into a single Values
-      // Data. Read every Double / String under each Values element.
-      const valueEls = Array.from(qvObject.querySelectorAll('Data[property="Values"]'));
-      const values: string[] = [];
-      for (const v of valueEls) {
-        const prims = Array.from(v.children).filter(c => c.tagName === 'Double' || c.tagName === 'String');
-        if (prims.length > 0) {
-          for (const prim of prims) values.push((prim.textContent ?? '').trim());
-        } else {
-          values.push((v.textContent ?? '').trim());
-        }
+  for (const compObj of compositionObjects) {
+    const compId = compObj.getAttribute('id') || '';
+    compositionAttrsByUid.set(compId, extractAllAttributes(compObj));
+    // Identify the fractions carrier by canonical property name.
+    const moleCarrier = compObj.querySelector(':scope > Components[property="MoleFractiona"]')
+      ?? compObj.querySelector(':scope > Components[property="MoleFractions"]');
+    const massCarrier = compObj.querySelector(':scope > Components[property="MassFractions"]');
+    const carrier = moleCarrier ?? massCarrier;
+    if (!carrier) continue;
+    const basis: 'Mole' | 'Mass' = moleCarrier ? 'Mole' : 'Mass';
+    const qvObject = carrier.querySelector(':scope > Object[type="Core/QualifiedValue"]');
+    if (!qvObject) continue;
+    // The fraction values live inside the canonical
+    // <Data property="Value"><AggregatedDataValue type="…PhysicalQuantityVector">
+    // <Data property="Values"><Double>…</Double></Data>…</AggregatedDataValue>.
+    // bpmn2dexpi writes one <Data property="Values"> per component; the
+    // Semantum export packs all <Double> children into a single Values
+    // Data. Read every Double / String under each Values element.
+    const valueEls = Array.from(qvObject.querySelectorAll('Data[property="Values"]'));
+    const values: string[] = [];
+    for (const v of valueEls) {
+      const prims = Array.from(v.children).filter(c => c.tagName === 'Double' || c.tagName === 'String');
+      if (prims.length > 0) {
+        for (const prim of prims) values.push((prim.textContent ?? '').trim());
+      } else {
+        values.push((v.textContent ?? '').trim());
       }
-      if (values.length > 0) compositionDataByUid.set(compId, { basis, values });
     }
+    if (values.length > 0) compositionDataByUid.set(compId, { basis, values });
   }
 
   // Parse Material State Types
-  const stateTypesContainer = processModel.querySelector('Components[property="MaterialStateTypes"]');
-  if (stateTypesContainer) {
-    for (const typeObj of Array.from(stateTypesContainer.querySelectorAll(':scope > Object'))) {
-      const id = typeObj.getAttribute('id') || '';
-      const identifier = getDataValue(typeObj, 'Identifier');
-      const label = getDataValue(typeObj, 'Label');
-      // Resolve the Composition reference (Process.xml MaterialStateType.Composition,
-      // lower=1, upper=1, target /Process.Composition). The fraction values
-      // and basis are pulled from the Composition map; the componentRef
-      // pairing happens later, once the state→template map is available.
-      const compositionRef = readRefTargetUid(typeObj, 'Composition');
+  for (const typeObj of stateTypeObjects) {
+    const id = typeObj.getAttribute('id') || '';
+    const identifier = getDataValue(typeObj, 'Identifier');
+    const label = getDataValue(typeObj, 'Label');
+    // Resolve the Composition (referenced or contained, see above). The fraction values
+    // and basis are pulled from the Composition map; the componentRef
+    // pairing happens later, once the state→template map is available.
+    const compositionRef = readRefTargetUid(typeObj, 'Composition')
+      ?? composedObjects(typeObj, 'Composition')[0]?.getAttribute('id') ?? undefined;
 
-      // Fractions are populated in a post-pass below so we can pair
-      // values with template.componentRefs by walking the streams.
-      // Composition-carried scalars (MoleFlow_value / MoleFlow_unit, Display)
-      // land on the MaterialStateType node; the state type's own Data wins
-      // on a name clash.
-      const compositionAttrs = compositionRef ? compositionAttrsByUid.get(compositionRef) : undefined;
-      materialStateTypes.push({
-        id, identifier, label,
-        compositionRef,
-        fractions: [],
-        attributes: { ...(compositionAttrs ?? {}), ...extractAllAttributes(typeObj) },
-      });
-    }
+    // Fractions are populated in a post-pass below so we can pair
+    // values with template.componentRefs by walking the streams.
+    // Composition-carried scalars (MoleFlow_value / MoleFlow_unit, Display)
+    // land on the MaterialStateType node; the state type's own Data wins
+    // on a name clash.
+    const compositionAttrs = compositionRef ? compositionAttrsByUid.get(compositionRef) : undefined;
+    materialStateTypes.push({
+      id, identifier, label,
+      compositionRef,
+      fractions: [],
+      attributes: { ...(compositionAttrs ?? {}), ...extractAllAttributes(typeObj) },
+    });
   }
 
-  // Parse Material States. Process.xml's MaterialState declares a State
-  // reference to MaterialStateType (lower=1, upper=1). It does NOT
-  // declare a MaterialTemplateReference — that lives on Stream.
-  const statesContainer = processModel.querySelector('Components[property="MaterialStates"]');
-  if (statesContainer) {
-    for (const stateObj of Array.from(statesContainer.querySelectorAll(':scope > Object'))) {
-      const id = stateObj.getAttribute('id') || '';
-      const identifier = getDataValue(stateObj, 'Identifier');
-      const label = getDataValue(stateObj, 'Label');
-      const typeRef = readRefTargetUid(stateObj, 'State');
-      // templateRef is filled in by the post-pass below, sourced from the
-      // Stream that carries this state.
-      materialStates.push({
-        id, identifier, label,
-        typeRef,
-        templateRef: undefined,
-        attributes: extractAllAttributes(stateObj),
-      });
-    }
+  // Parse Material States. Process.xml's MaterialState declares its State
+  // (referenced or contained, see above). It does NOT declare a MaterialTemplateReference — that lives on Stream.
+  for (const stateObj of materialStateObjects) {
+    const id = stateObj.getAttribute('id') || '';
+    const identifier = getDataValue(stateObj, 'Identifier');
+    const label = getDataValue(stateObj, 'Label');
+    const typeRef = readRefTargetUid(stateObj, 'State')
+      ?? composedObjects(stateObj, 'State')[0]?.getAttribute('id') ?? undefined;
+    // templateRef is filled in by the post-pass below, sourced from the
+    // Stream that carries this state.
+    materialStates.push({
+      id, identifier, label,
+      typeRef,
+      templateRef: undefined,
+      attributes: extractAllAttributes(stateObj),
+    });
   }
 
   // Post-pass: resolve state → template via the streams. Walk every

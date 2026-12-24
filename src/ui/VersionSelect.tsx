@@ -1,7 +1,7 @@
 /** The DEXPI version the document is written for. A plain label while there is
  *  only one to choose from. */
 export interface VersionSelectProps {
-  versions: { id: string; label: string }[];
+  versions: readonly { id: string; label: string }[];
   value: string;
   onChange: (id: string) => void;
 }

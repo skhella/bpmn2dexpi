@@ -1,7 +1,7 @@
 /**
  * DexpiToBpmnTransformer
  *
- * Reverse transformer: DEXPI 2.0 XML → BPMN 2.0 XML with DEXPI extensionElements.
+ * Reverse transformer: DEXPI 2.0 / 2.0.1 XML → BPMN 2.0 XML with DEXPI extensionElements.
  *
  * Mapping (inverse of BpmnToDexpiTransformer):
  *   Process/Process.Source            → bpmn:StartEvent
@@ -16,6 +16,7 @@
  */
 
 import { DexpiProcessClassRegistry } from './DexpiProcessClassRegistry';
+import { detectDexpiVersion } from './dexpiVersions';
 
 /** Composition fraction vectors, in the order the importer prefers them. */
 const FRACTION_PROPERTIES = new Set(['MoleFractiona', 'MoleFractions', 'MassFractions']);
@@ -306,7 +307,11 @@ export class DexpiToBpmnTransformer {
           ],
           { strictSupertypes: true },
         )
-      : await DexpiProcessClassRegistry.load(options.processXml);
+      : options.processXml
+        ? await DexpiProcessClassRegistry.load(options.processXml)
+        : await DexpiProcessClassRegistry.loadDefault({
+            version: detectDexpiVersion(dexpiXml) ?? undefined,
+          });
 
     this.lastImportNotices = [];
     this.lastImportCompanion = undefined;
@@ -506,17 +511,34 @@ export class DexpiToBpmnTransformer {
         .forEach(obj => materialComponents.push(this.parseMaterialComponent(obj)));
     }
 
-    // Parse MaterialStates (linked to a MaterialStateType via the State reference).
+    // Parse MaterialStates and the MaterialStateTypes that hold the actual flow
+    // data (MoleFlow, Composition, etc.). DEXPI 2.0 keeps the types in a
+    // collection of their own and links them by the State reference; from 2.0.1
+    // on each state contains its type.
     const materialStates: DexpiMaterialState[] = [];
+    const materialStateTypes: DexpiMaterialStateType[] = [];
     const stateContainer = this.findComponents(processModel, 'MaterialStates');
     if (stateContainer) {
       Array.from(stateContainer.children)
         .filter(el => el.tagName === 'Object')
-        .forEach(obj => materialStates.push(this.parseMaterialState(obj)));
+        .forEach(obj => {
+          const state = this.parseMaterialState(obj);
+          const typeObj = Array.from(this.findComponents(obj, 'State')?.children ?? [])
+            .find(el => el.tagName === 'Object');
+          if (typeObj) {
+            const stateType = this.parseMaterialStateType(typeObj, compositionsById);
+            materialStateTypes.push(stateType);
+            state.stateTypeRef = stateType.uid;
+          }
+          if (this.findComponents(obj, 'Phases')) {
+            this.lastImportNotices.push(
+              `Material state "${state.label}" describes its phases separately; only its overall state was imported.`
+            );
+          }
+          materialStates.push(state);
+        });
     }
 
-    // Parse MaterialStateTypes (the actual flow data — MoleFlow, Composition, etc.)
-    const materialStateTypes: DexpiMaterialStateType[] = [];
     const stateTypeContainer = this.findComponents(processModel, 'MaterialStateTypes');
     if (stateTypeContainer) {
       Array.from(stateTypeContainer.children)
@@ -712,6 +734,13 @@ export class DexpiToBpmnTransformer {
     }
 
     return { uid, identifier, label, description, templateRef, scalars: scalars.length > 0 ? scalars : undefined, composition };
+  }
+
+  /** The literal an enumeration value points at: `<DataReference data="Model/Package.Enum.Literal"/>`. */
+  private getReferencedLiteral(dataEl: Element): string {
+    const ref = Array.from(dataEl.children).find(c => c.tagName === 'DataReference');
+    const path = ref?.getAttribute('data') ?? '';
+    return path.slice(path.lastIndexOf('.') + 1);
   }
 
   /** Like getDataString but returns the Integer node text. */
@@ -917,10 +946,7 @@ export class DexpiToBpmnTransformer {
     const data = Array.from(obj.children).find(
       c => c.tagName === 'Data' && c.getAttribute('property') === 'HierarchyLevel',
     );
-    const ref = data && Array.from(data.children).find(c => c.tagName === 'DataReference');
-    const path = ref?.getAttribute('data') ?? '';
-    const literal = path.slice(path.lastIndexOf('.') + 1);
-    return literal || undefined;
+    return (data && this.getReferencedLiteral(data)) || undefined;
   }
 
   /**
@@ -955,8 +981,10 @@ export class DexpiToBpmnTransformer {
         const property = data.getAttribute('property') || '';
         if (!property || skip.has(property)) return;
         const stringNode = Array.from(data.children).find(c => c.tagName === 'String');
-        if (!stringNode) return;
-        const value = stringNode.textContent?.trim() || '';
+        const value = stringNode
+          ? stringNode.textContent?.trim() || ''
+          : this.getReferencedLiteral(data);
+        if (!stringNode && !value) return;
         const nameUri = data.getAttribute('nameUri') || undefined;
         out.push({ name: property, value, nameUri });
       });
@@ -1432,7 +1460,7 @@ export class DexpiToBpmnTransformer {
     const aggregated = Array.from(dataEl.children).find(c =>
       c.tagName === 'AggregatedDataValue' &&
       (c.getAttribute('type') || '').endsWith('DataTypes.MultiLanguageString'));
-    if (!aggregated) return '';
+    if (!aggregated) return this.getReferencedLiteral(dataEl);
     const strings = Array.from(aggregated.children).find(c =>
       c.tagName === 'Data' && c.getAttribute('property') === 'SingleLanguageStrings');
     const single = strings && Array.from(strings.children).find(c => c.tagName === 'AggregatedDataValue');

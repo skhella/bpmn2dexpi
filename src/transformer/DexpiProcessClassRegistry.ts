@@ -27,9 +27,11 @@
  *                                                 //   from ProcessConnection
  *                                                 // plus own MassFlow/Pressure/...
  *
- * To update the class list when DEXPI releases a new version, replace
- * dexpi-schema-files/Process.xml (and Core.xml if changed) — no code changes.
+ * To add a new DEXPI release, put its model files under dexpi-schema-files/
+ * and list the version in dexpiVersions.ts.
  */
+
+import { DEFAULT_DEXPI_VERSION, dexpiVersionInfo, type DexpiVersion } from './dexpiVersions';
 
 export type ClassKind = 'concrete' | 'abstract';
 export type PropertyKind = 'data' | 'reference' | 'composition';
@@ -390,11 +392,12 @@ export class DexpiProcessClassRegistry {
   }
 
   /**
-   * Load Process.xml + Core.xml from disk (Node) and merge with optional
-   * user-supplied DEXPI Profile extensions. Strict supertype resolution.
+   * Load Process.xml + Core.xml of a DEXPI version from disk (Node) and merge
+   * with optional user-supplied DEXPI Profile extensions. Strict supertype
+   * resolution.
    */
   static async loadDefault(
-    options: { extensions?: SchemaSource[] } = {}
+    options: { extensions?: SchemaSource[]; version?: DexpiVersion } = {}
   ): Promise<DexpiProcessClassRegistry> {
     const sources: SchemaSource[] = [];
     try {
@@ -410,7 +413,10 @@ export class DexpiProcessClassRegistry {
       } catch {
         base = __dirname;
       }
-      const schemaDir = join(base, '..', '..', 'dexpi-schema-files');
+      const schemaDir = join(
+        base, '..', '..', 'dexpi-schema-files',
+        dexpiVersionInfo(options.version ?? DEFAULT_DEXPI_VERSION).schemaFolder,
+      );
       sources.push({
         name: PROCESS_SCHEMA_FILENAME,
         xml: readFileSync(join(schemaDir, PROCESS_SCHEMA_FILENAME), 'utf-8'),

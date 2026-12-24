@@ -276,7 +276,8 @@ select option { background: var(--surface); color: var(--ink); }
   .topbar { top: 8px; left: 8px; right: 8px; gap: 6px; }
   .island { gap: 0; padding: 3px; }
   .bar-btn { padding: 0 8px; }
-  .brand, .topbar .bar-sep, .version-label { display: none; }
+  /* The version is in the export dialog as well. */
+  .brand, .topbar .bar-sep, .version-label, .version-select { display: none; }
   .btn-export { padding: 6px 10px; }
   .menu { position: static; }
   .menu-panel { left: 0; right: 0; width: auto; top: calc(100% + 8px); }

@@ -165,7 +165,7 @@ const STEPS: TourStep[] = [
     id: 'classify',
     title: 'Give it a class',
     body: 'Click the step and pick a class in the DEXPI Type dropdown, for example Mixing.',
-    why: 'The class decides which properties and ports the step carries. The lists come straight from the DEXPI 2.0 model.',
+    why: 'The class decides which properties and ports the step carries. The lists come straight from the chosen DEXPI version.',
     targets: ['[data-tour="dexpi-type-select"]', '.canvas-container'],
     placement: 'left',
     isDone: (r, b) =>

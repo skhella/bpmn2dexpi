@@ -2,7 +2,8 @@ import BaseRenderer from 'diagram-js/lib/draw/BaseRenderer';
 import { append as svgAppend, attr as svgAttr, create as svgCreate, classes as svgClasses } from 'tiny-svg';
 import type { DexpiPort } from '../moddle';
 import { DexpiProcessClassRegistry } from '../../transformer/DexpiProcessClassRegistry';
-import processXmlRaw from '../../../dexpi-schema-files/Process.xml?raw';
+// The newest Process model: it has every class of the older one as well.
+import processXmlRaw from '../../../dexpi-schema-files/2.0.1/Process.xml?raw';
 
 // Build registry once at module load — synchronous, browser-safe (same approach as DexpiPropertiesPanel)
 export const RENDERER_REGISTRY = DexpiProcessClassRegistry.fromXml(processXmlRaw);
@@ -691,7 +692,7 @@ export default class DexpiRenderer extends BaseRenderer {
         console.warn(
           '[dexpi] DexpiProcessClassRegistry is empty — task colour-coding disabled. ' +
           'Process.xml ?raw import returned no content. Check vite.config.ts and ' +
-          'the path src/dexpi/renderer/DexpiRenderer.ts → ../../../dexpi-schema-files/Process.xml'
+          'the path src/dexpi/renderer/DexpiRenderer.ts → ../../../dexpi-schema-files/2.0.1/Process.xml'
         );
       }
     } // else: non-task DEXPI class uses default colours

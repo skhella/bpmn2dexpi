@@ -14,7 +14,8 @@
  * known reference) and for users who want to commit generated Profiles
  * to source control.
  *
- * Generated Profiles are DEXPI XML model files in the 2.0.0 grammar:
+ * Generated Profiles are DEXPI XML model files that import the models of the
+ * version the document was written for:
  *   <Model name="…" uri="…">
  *     <Import prefix="Core" source="…/Core.xml"/>
  *     <Import prefix="Process" source="…/Process.xml"/>
@@ -44,6 +45,14 @@ import {
   type PropertyFailure,
   type PropertyKind,
 } from './DexpiPropertyNameValidator';
+import {
+  CLASSES_ADDED_IN_2_0_1,
+  DEFAULT_DEXPI_VERSION,
+  adaptBpmnXml,
+  detectDexpiVersion,
+  dexpiVersionInfo,
+  type DexpiVersion,
+} from './dexpiVersions';
 
 export interface GenerateProfileResult {
   /** The generated Profile XML, ready to be written to disk or imported. */
@@ -180,6 +189,11 @@ export function generateProfileFromDexpiXml(
   registry: DexpiProcessClassRegistry,
   options: { bpmnXml?: string } = {},
 ): GenerateProfileResult {
+  // The profile imports the models the document imports, and reads the BPMN
+  // annotations in the names of that version, as the export did.
+  const version = detectDexpiVersion(emittedXml) ?? DEFAULT_DEXPI_VERSION;
+  const bpmnXml = options.bpmnXml && adaptBpmnXml(options.bpmnXml, registry);
+
   // Hard cap on iterations. The TEP fixture converges in 3 passes; a
   // well-formed model should never need more than a handful. If we hit
   // this cap we throw rather than silently returning a partial profile —
@@ -213,8 +227,8 @@ export function generateProfileFromDexpiXml(
   // of the property-failure loop run against an intermediate registry that
   // includes these declarations, so any properties used on the custom class
   // surface as ordinary failures and merge into the same class entry.
-  if (options.bpmnXml) {
-    seedFromCustomBpmnAnnotations(options.bpmnXml, registry, accumulated);
+  if (bpmnXml) {
+    seedFromCustomBpmnAnnotations(bpmnXml, registry, accumulated);
   }
 
   let workingRegistry = registry;
@@ -230,8 +244,8 @@ export function generateProfileFromDexpiXml(
   for (let iter = 0; iter < MAX_ITERATIONS; iter++) {
     iterationsUsed = iter + 1;
     const emittedFailures = validateEmittedDexpiXml(emittedXml, '__generator__', workingRegistry);
-    const bpmnFailures = options.bpmnXml
-      ? validateBpmnExtensionElements(options.bpmnXml, '__generator__', workingRegistry)
+    const bpmnFailures = bpmnXml
+      ? validateBpmnExtensionElements(bpmnXml, '__generator__', workingRegistry)
       : [];
     const all = [...emittedFailures, ...bpmnFailures];
     let added = 0;
@@ -253,8 +267,8 @@ export function generateProfileFromDexpiXml(
     // resolves against no PhysicalQuantities enum (Core or already-accumulated)
     // is a gap the extension must close. Schema-driven — never a hardcoded token
     // list — so ANY missing unit is captured and added systematically.
-    if (options.bpmnXml) {
-      for (const u of collectUnresolvedUnits(options.bpmnXml, workingRegistry)) {
+    if (bpmnXml) {
+      for (const u of collectUnresolvedUnits(bpmnXml, workingRegistry)) {
         if (!u.placed) {
           // No quantity binding -> the literal can't fold into an imported Core
           // unit enum; a profile-namespaced enum would emit a DataReference whose
@@ -315,8 +329,8 @@ export function generateProfileFromDexpiXml(
   // ticked "required" on the BPMN attribute. Narrow-only: never loosens
   // DEXPI's declarations. Returns warnings the caller can surface.
   const generatorWarnings: string[] = [...unitWarnings];
-  if (options.bpmnXml) {
-    const requiredFlags = collectRequiredFlagsFromBpmn(options.bpmnXml, generatorWarnings);
+  if (bpmnXml) {
+    const requiredFlags = collectRequiredFlagsFromBpmn(bpmnXml, generatorWarnings);
     if (requiredFlags.size > 0) {
       applyRequiredFlagsToCardinalities(
         requiredFlags,
@@ -334,9 +348,16 @@ export function generateProfileFromDexpiXml(
     types: inferredTypes,
     cardinalities: inferredCardinalities,
     targets: inferredTargets,
-  }, accumulatedUnits, unitBindings);
+  }, accumulatedUnits, unitBindings, version);
   let propertyDeclarations = 0;
-  for (const cls of accumulated.values()) propertyDeclarations += cls.properties.size;
+  for (const cls of accumulated.values()) {
+    propertyDeclarations += cls.properties.size;
+    // A step of a class that only a later DEXPI version has needs the profile
+    // for the class alone, whether or not it carries extra properties.
+    if (Object.hasOwn(CLASSES_ADDED_IN_2_0_1, cls.className) && !registry.isValidClass(cls.className)) {
+      propertyDeclarations++;
+    }
+  }
   return {
     xml,
     declarations: propertyDeclarations,
@@ -1005,6 +1026,7 @@ function renderFromAccumulated(
   hints?: InferenceHints,
   units?: Map<string, Set<string>>,
   bindings?: Map<string, string>,
+  version?: DexpiVersion,
 ): string {
   const classes: GeneratedClass[] = [];
   for (const cls of accumulated.values()) {
@@ -1025,7 +1047,7 @@ function renderFromAccumulated(
     classes.push({ name: cls.className, properties, customSuperType: cls.customSuperType });
   }
   classes.sort((a, b) => a.name.localeCompare(b.name));
-  return renderProfileXml(classes, registry, units);
+  return renderProfileXml(classes, registry, units, version);
 }
 
 function countClasses(accumulated: Map<string, AccumulatedClass>): number {
@@ -1163,8 +1185,6 @@ function comparePropertyDecl(
 /** Identity and imports of every generated profile. */
 export const GENERATED_PROFILE_NAME = 'bpmn2dexpi_generated_profile';
 export const GENERATED_PROFILE_URI = 'https://bpmn2dexpi.local/profiles/generated';
-const CORE_IMPORT_SOURCE = 'https://data.dexpi.org/models/2.0.0/Core.xml';
-const PROCESS_IMPORT_SOURCE = 'https://data.dexpi.org/models/2.0.0/Process.xml';
 
 /**
  * Per-render state: the <Import>s the profile needs. Core and Process are
@@ -1179,9 +1199,11 @@ function renderProfileXml(
   classes: GeneratedClass[],
   registry: DexpiProcessClassRegistry,
   units?: Map<string, Set<string>>,
+  version: DexpiVersion = DEFAULT_DEXPI_VERSION,
 ): string {
+  const { coreSource, processSource } = dexpiVersionInfo(version);
   const ctx: RenderContext = {
-    imports: new Map([['Core', CORE_IMPORT_SOURCE], ['Process', PROCESS_IMPORT_SOURCE]]),
+    imports: new Map([['Core', coreSource], ['Process', processSource]]),
   };
   const body: string[] = [];
   for (const cls of classes) {

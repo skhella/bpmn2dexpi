@@ -42,18 +42,22 @@ npm run transform -- [flags] <input.bpmn> [output.xml]
 
 | Flag | Effect |
 |---|---|
+| `--dexpi-version VERSION` | DEXPI version to export: `2.0` (default) or `2.0.1`. The document and its Profile import the models of that version, and the strict checks run against them. |
 | `--strict` | After the export, run the five information-model fidelity checks (property names and kinds, data types, reference targets, cardinality, class existence) and exit non-zero on findings. The file is still written. |
 | `--profile FILE` | Load a DEXPI Profile into the vocabulary (repeatable). The export declares it with an `<Import prefix="…">`. |
 | `--generate-profile FILE` | Write the export's Profile to FILE instead of the default `output.profile.xml`. |
-| `--no-profile` | Do not write or import a Profile, even when the model uses properties outside the DEXPI 2.0 vocabulary. |
-| `--validate FILE` | Validate an existing DEXPI 2.0 XML file (Process or Plant) instead of transforming: XSD plus the five fidelity dimensions. Combine with `--profile` for the Profiles it was written against. |
+| `--no-profile` | Do not write or import a Profile, even when the model uses properties outside the vocabulary of the chosen DEXPI version. |
+| `--validate FILE` | Validate an existing DEXPI 2.0 or 2.0.1 XML file (Process or Plant) instead of transforming: XSD plus the five fidelity dimensions, against the models of the version the file imports. Combine with `--profile` for the Profiles it was written against. |
 
 ```bash
 # export with strict checks
 npm run transform -- --strict examples/Tennessee_Eastman_Process.bpmn tep.xml
 # → tep.xml and, because the example uses thermodynamic attributes, tep.profile.xml
 
-# validate any DEXPI 2.0 file, loading the Profile it imports
+# the same model as DEXPI 2.0.1
+npm run transform -- --dexpi-version 2.0.1 examples/Tennessee_Eastman_Process.bpmn tep-2.0.1.xml
+
+# validate any DEXPI 2.0 or 2.0.1 file, loading the Profile it imports
 npm run transform -- --validate tep.xml --profile tep.profile.xml
 ```
 
@@ -82,6 +86,9 @@ from bpmn2dexpi import transform
 
 # Convert and save to file
 transform('process.bpmn', 'output.xml')
+
+# Choose the DEXPI version (default 2.0)
+transform('process.bpmn', 'output.xml', dexpi_version='2.0.1')
 
 # Convert and get XML as string
 dexpi_xml = transform('process.bpmn')
@@ -167,14 +174,14 @@ for bpmn_file in input_dir.glob('*.bpmn'):
 
 ## Output
 
-The CLI produces the same DEXPI 2.0 XML as the web app's export:
+The CLI produces the same DEXPI XML as the web app's export:
 - process steps with ports, hierarchy level and sub-steps
 - material and energy streams with their quantities
 - instrumentation activities referencing the steps they observe
 - material templates, components, states and compositions
-- a `.profile.xml` next to the output whenever the model uses properties beyond the DEXPI 2.0 vocabulary, imported by the document (see the README, *Profile imports in exported documents*)
+- a `.profile.xml` next to the output whenever the model uses properties beyond the published DEXPI vocabulary, imported by the document (see the README, *Profile imports in exported documents*)
 
-The web app can also do the reverse — import a DEXPI 2.0 Process XML and lay it out as a BPMN diagram; the CLI does not.
+The web app can also do the reverse — import a DEXPI 2.0 or 2.0.1 Process XML and lay it out as a BPMN diagram; the CLI does not.
 
 ---
 
