@@ -30,16 +30,9 @@ export function RequiredField({ registry, dexpiVersion, className, attributeName
     return <p className="field-note">{byDexpi ? 'Required by DEXPI Process' : 'Required by a loaded Profile'}</p>;
   }
   return (
-    <>
-      <label style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '6px' }}>
-        <input type="checkbox" checked={required} onChange={(e) => onChange(e.target.checked || undefined)} />
-        <span>Required in generated Profile</span>
-      </label>
-      {required && (
-        <p className="field-note" style={{ marginLeft: '22px' }}>
-          The generated Profile will require this attribute for {className}.
-        </p>
-      )}
-    </>
+    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '6px' }}>
+      <input type="checkbox" checked={required} onChange={(e) => onChange(e.target.checked || undefined)} />
+      <span>Required in generated Profile</span>
+    </label>
   );
 }

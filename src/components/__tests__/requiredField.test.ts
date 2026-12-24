@@ -17,6 +17,9 @@ const PROFILE = [{
       <DataProperty name="Grade" lower="1" upper="1" isOrdered="false" isUnique="false">
         <DataTypeReference type="Builtin/String"/>
       </DataProperty>
+      <DataProperty name="Method" lower="1" upper="1" isOrdered="false" isUnique="false">
+        <DataTypeReference type="Builtin/String"/>
+      </DataProperty>
     </ClassExtension>
   </Model>`,
 }];
@@ -34,8 +37,8 @@ describe.each(['2.0', '2.0.1'] as const)('required attributes (%s)', version => 
     }
   });
 
-  it('names the Profile for what a loaded Profile adds to a DEXPI class', () => {
-    const html = field(version, 'Pumping', 'Grade');
+  it.each(['Grade', 'Method'])('names the Profile for what a loaded Profile requires of a DEXPI class (%s)', name => {
+    const html = field(version, 'Pumping', name);
     expect(html).toContain('Required by a loaded Profile');
     expect(html).not.toContain('checkbox');
   });

@@ -280,8 +280,9 @@ export class DexpiProcessClassRegistry {
         //
         // A redeclaration by a Profile is the normal extension case and
         // merges additively into the existing class — kind, supertypes,
-        // description, sourceFile preserved; only properties not already
-        // declared by name are appended. A mergeWarning is recorded so
+        // description, sourceFile preserved; properties not already
+        // declared by name are appended, and declared ones can become
+        // required (see mergeProperties). A mergeWarning is recorded so
         // callers can surface unintended collisions (e.g. a hand-authored
         // Profile typoing a standard class name) without blocking the load.
         //
@@ -328,12 +329,9 @@ export class DexpiProcessClassRegistry {
             }
           }
           if (propConflict) continue;
-          // 3. Pure additive merge — append only new property names.
-          for (const np of cls.properties) {
-            if (!existingByName.has(np.name)) {
-              existing.properties.push(np);
-            }
-          }
+          // 3. Additive merge: new property names are appended, declared ones
+          // can only become required.
+          mergeProperties(existing, cls.properties, existingByName);
           mergeWarnings.push(
             `Class "${cls.name}" from "${cls.sourceFile}" merged into prior declaration from "${existing.sourceFile}"` +
             SAME_NAME_MERGE_DEPRECATION
@@ -608,9 +606,7 @@ export class DexpiProcessClassRegistry {
           }
         }
         if (propConflict) continue;
-        for (const np of cls.properties) {
-          if (!existingByName.has(np.name)) existing.properties.push(np);
-        }
+        mergeProperties(existing, cls.properties, existingByName);
         mergeWarnings.push(
           `Class "${cls.name}" from "${cls.sourceFile}" merged into prior declaration from "${existing.sourceFile}"` +
           SAME_NAME_MERGE_DEPRECATION
@@ -1003,9 +999,37 @@ function enclosingPackageName(el: Element): string | undefined {
 }
 
 /**
+ * Merge a later source's properties into `target`. `declared` holds what the
+ * class already has, by name. New names are appended. For a name it has, the
+ * standard's declaration stays, except that a higher lower bound is taken
+ * over: a profile can make an optional property required, never the reverse.
+ * A property inherited from a supertype is narrowed on `target` alone, so the
+ * supertype and its other subclasses keep theirs. Declarations are replaced,
+ * not changed in place, because cloned registries share them.
+ */
+function mergeProperties(
+  target: DexpiClassInfo,
+  incoming: DexpiProperty[],
+  declared: Map<string, DexpiProperty>,
+): void {
+  for (const np of incoming) {
+    const existing = declared.get(np.name);
+    if (!existing) {
+      target.properties.push(np);
+    } else if (np.lower > existing.lower) {
+      const narrowed = { ...existing, lower: np.lower };
+      const own = target.properties.indexOf(existing);
+      if (own >= 0) target.properties[own] = narrowed;
+      else target.properties.push(narrowed);
+    }
+  }
+}
+
+/**
  * Apply parsed ClassExtension declarations to a class map. Properties not
- * yet declared on the base class (directly) are appended; a property the
- * base already declares with a different kind is a conflict, reported to
+ * yet declared on the base class are appended, and a profile can make a
+ * declared one required (see mergeProperties); a property the base already
+ * declares with a different kind is a conflict, reported to
  * the caller's conflicts list; an extension whose base class is not loaded
  * goes to `missing`, so the caller can throw under strict supertype
  * resolution and ignore it otherwise.
@@ -1052,9 +1076,7 @@ function applyClassExtensions(
       }
     }
     if (conflict) continue;
-    for (const np of ext.properties) {
-      if (!byName.has(np.name)) target.properties.push(np);
-    }
+    mergeProperties(target, ext.properties, byName);
   }
 }
 

@@ -176,7 +176,7 @@ Use an absolute URL as `source` when the profile has a published home. `--valida
 
 Extension properties are serialised by their bare name (`<Components property="AntoineA">`), the same way the standard properties are. The schema's `property` attribute also allows the qualified form `Profile/CustomMaterialComponentExtension.AntoineA`; the *Profiles for DEXPI* draft does not prescribe either, so bare names are kept until it does.
 
-The restriction half of a profile (constraints, required-ness, allowed classes) is not implemented here; it depends on schema 1.1.0.
+A loaded profile can make an optional property of a class required, by declaring it again with `lower="1"` in a `<ClassExtension>`: the editor then treats it as required and strict mode reports where it is missing. A profile cannot make a required property optional. The rest of the restriction half of a profile (constraints, allowed classes) is not implemented here; it depends on schema 1.1.0.
 
 ## Standards tracking
 
