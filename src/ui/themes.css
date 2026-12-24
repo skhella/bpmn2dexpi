@@ -1,0 +1,215 @@
+/* Colours, shapes and type of every theme. Nothing outside this file (and the
+   standard diagram colours in DexpiRenderer) names a colour. */
+
+:root {
+  color-scheme: light;
+  --font: 'Instrument Sans Variable', system-ui, sans-serif;
+  --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+
+  /* chrome */
+  --surface: #ffffff;
+  --surface-2: #f3f4f1;
+  --line: #dcded8;
+  --ink: #1a1f24;
+  --ink-2: #565e66;
+  --accent: #f5a524;
+  --accent-ink: #231700;
+  --focus: #1f6fb2;
+  --focus-soft: rgb(31 111 178 / 0.18);
+  --ok-bg: #e7f4e8;
+  --ok-ink: #1e6327;
+  --warn-bg: #fff3d6;
+  --warn-ink: #8a4b00;
+  --bad: #b3261e;
+  --bad-bg: #fbe4e2;
+  --scrim: rgb(20 24 28 / 0.45);
+
+  --edge: 1px solid var(--line);
+  --radius: 12px;
+  --radius-s: 8px;
+  --shadow: 0 1px 2px rgb(20 24 28 / 0.08), 0 8px 24px rgb(20 24 28 / 0.1);
+
+  /* canvas */
+  --canvas: #fcfcfa;
+  --dot: #d5d8d2;
+  --pool: #ffffff;
+  --wire: #22242a;
+  --shape: #ffffff;
+  --label: #22242a;
+  --step: #bbdefb;
+  --step-line: #0d4372;
+  --instrument: #c8e6c9;
+  --instrument-line: #205022;
+  --source: var(--shape);
+  --sink: var(--shape);
+  --data: var(--shape);
+}
+
+:root[data-theme='graphite'] {
+  color-scheme: dark;
+  --surface: #25292e;
+  --surface-2: #2f343a;
+  --line: #41474e;
+  --ink: #eef0ee;
+  --ink-2: #aeb5ba;
+  --focus: #6fb7ee;
+  --focus-soft: rgb(111 183 238 / 0.25);
+  --ok-bg: #213a27;
+  --ok-ink: #a8dfae;
+  --warn-bg: #45350f;
+  --warn-ink: #ffd68a;
+  --bad: #ff8d84;
+  --bad-bg: #4b2422;
+  --shadow: 0 8px 24px rgb(0 0 0 / 0.4);
+  --canvas: #181b1e;
+  --dot: #343a40;
+  --pool: #1e2226;
+  --wire: #c3c9cc;
+  --shape: #2a2f34;
+  --label: #e4e7e5;
+  --step: #2c4a63;
+  --step-line: #8cc6f2;
+  --instrument: #2c4c34;
+  --instrument-line: #98d6a2;
+}
+
+:root[data-theme='blueprint'] {
+  color-scheme: dark;
+  --surface: #0f3468;
+  --surface-2: #17427f;
+  --line: #3b68a6;
+  --ink: #f2f7ff;
+  --ink-2: #b5cdee;
+  --accent: #ffd166;
+  --focus: #9ed0ff;
+  --focus-soft: rgb(158 208 255 / 0.28);
+  --ok-bg: #14533f;
+  --ok-ink: #b6f0d2;
+  --warn-bg: #5c4710;
+  --warn-ink: #ffe3a1;
+  --bad: #ffa9a0;
+  --bad-bg: #6a2b3a;
+  --radius: 3px;
+  --radius-s: 2px;
+  --shadow: 0 6px 20px rgb(4 20 48 / 0.45);
+  --canvas: #12407f;
+  --dot: #3d6cae;
+  --pool: #12407f;
+  --wire: #e8f1ff;
+  --shape: #12407f;
+  --label: #f2f7ff;
+  --step: #2a62ab;
+  --step-line: #ffffff;
+  --instrument: #1d6a72;
+  --instrument-line: #c9fff0;
+}
+
+/* ── fun ─────────────────────────────────────────────────────────────── */
+
+:root[data-look='fun'] {
+  --font: 'Fredoka Variable', 'Trebuchet MS', sans-serif;
+  --edge: 2.5px solid var(--outline);
+  --outline: var(--ink);
+  --radius: 20px;
+  --radius-s: 13px;
+  --shadow: 0 4px 0 var(--outline);
+  --step-line: var(--wire);
+  --instrument-line: var(--wire);
+  --label: var(--ink);
+}
+
+:root[data-theme='rosy'] {
+  --surface: #ffffff;
+  --surface-2: #ffeef4;
+  --line: #f4bfd1;
+  --ink: #4b0f2d;
+  --ink-2: #8a4465;
+  --accent: #e6306f;
+  --accent-ink: #ffffff;
+  --focus: #c21e5b;
+  --focus-soft: rgb(230 48 111 / 0.2);
+  --canvas: #ffe3ec;
+  --dot: #f6b3c9;
+  --pool: #fff4f8;
+  --wire: #4b0f2d;
+  --shape: #ffffff;
+  --step: #ffa9c6;
+  --instrument: #a8ecd2;
+  --source: #ffe06b;
+  --sink: #9bd9ff;
+  --data: #fff2b8;
+}
+
+:root[data-theme='northsea'] {
+  --surface: #ffffff;
+  --surface-2: #e6f6f7;
+  --line: #aad9de;
+  --ink: #0a3344;
+  --ink-2: #3f6b7a;
+  --accent: #ff7847;
+  --accent-ink: #2b0d00;
+  --focus: #0b7285;
+  --focus-soft: rgb(11 114 133 / 0.2);
+  --canvas: #d5f1f3;
+  --dot: #9fd6db;
+  --pool: #effbfb;
+  --wire: #0a3344;
+  --shape: #ffffff;
+  --step: #83d3dc;
+  --instrument: #ffdf85;
+  --source: #ff9d78;
+  --sink: #7fb4ea;
+  --data: #ffffff;
+}
+
+:root[data-theme='lemon'] {
+  --surface: #ffffff;
+  --surface-2: #fff9d9;
+  --line: #e8d987;
+  --ink: #2f2b05;
+  --ink-2: #6a6226;
+  --accent: #1f8a4c;
+  --accent-ink: #ffffff;
+  --focus: #1f7a45;
+  --focus-soft: rgb(31 138 76 / 0.2);
+  --canvas: #fff6bf;
+  --dot: #ecd970;
+  --pool: #fffce8;
+  --wire: #2f2b05;
+  --shape: #ffffff;
+  --step: #ffdf3d;
+  --instrument: #b9e986;
+  --source: #ff9f6b;
+  --sink: #8fdcc0;
+  --data: #ffffff;
+}
+
+:root[data-theme='nightshift'] {
+  color-scheme: dark;
+  --surface: #2b2250;
+  --surface-2: #392e66;
+  --line: #56498c;
+  --ink: #f6f0ff;
+  --ink-2: #c2b5e8;
+  --outline: #0c081c;
+  --accent: #ffcf3f;
+  --accent-ink: #2b1d00;
+  --focus: #7ff0d4;
+  --focus-soft: rgb(127 240 212 / 0.25);
+  --ok-bg: #1d5146;
+  --ok-ink: #b5f5e0;
+  --warn-bg: #5f4712;
+  --warn-ink: #ffe2a0;
+  --bad: #ff9fb0;
+  --bad-bg: #63274a;
+  --canvas: #1b1433;
+  --dot: #41366b;
+  --pool: #221a40;
+  --wire: #d9ceff;
+  --shape: #2b2250;
+  --step: #6a4be0;
+  --instrument: #147d68;
+  --source: #e0527f;
+  --sink: #2b7fc4;
+  --data: #4a3c80;
+}

@@ -4,7 +4,7 @@
 
 A web-based tool for modeling chemical processes in BPMN 2.0 and exporting to DEXPI 2.0–compliant block flow and process flow diagrams, validated against the official DEXPI XML Schema.
 
-**Use it in your browser — no installation:** [skhella.github.io/bpmn2dexpi](https://skhella.github.io/bpmn2dexpi/). Everything runs client-side; diagrams are autosaved locally and never leave your machine. A first-visit guide and an interactive step-by-step tour walk through modeling a BFD/PFD with DEXPI semantics, and the Tennessee Eastman example loads with one click.
+**Use it in your browser — no installation:** [skhella.github.io/bpmn2dexpi](https://skhella.github.io/bpmn2dexpi/). Everything runs client-side; diagrams are autosaved locally and never leave your machine. A start screen and an interactive step-by-step tour walk through modeling a BFD/PFD with DEXPI semantics, and the Tennessee Eastman example loads with one click.
 
 ## Features
 
@@ -67,13 +67,17 @@ See [CLI_USAGE.md](./CLI_USAGE.md) for more.
 
 ## Web Interface
 
-Open the [hosted app](https://skhella.github.io/bpmn2dexpi/) (or `http://localhost:5173` when running locally), drag elements from the palette, connect with typed flows, configure ports and stream properties in the side panel, edit instrumentation variables on connected `DataObject`s, and export to DEXPI 2.0 XML or Neo4j.
+Open the [hosted app](https://skhella.github.io/bpmn2dexpi/) (or `http://localhost:5173` when running locally), drag elements from the palette, connect with typed flows, configure ports and stream properties in the side panel that opens for the selected element, edit instrumentation variables on connected `DataObject`s, and export to DEXPI 2.0 XML, BPMN, SVG or Neo4j. *Ctrl+K* finds any step, stream or command by name.
 
-The *Import ▾* menu takes a BPMN diagram, a DEXPI XML document, or a DEXPI Profile. *Import DEXPI XML* opens an existing DEXPI 2.0 Process document as an editable diagram: process steps, typed ports, streams, subprocesses, instrumentation wiring, stream quantities with their qualifiers, and the full material library (templates, components, states, compositions) are reconstructed, and an obstacle-aware layout engine places everything automatically — DEXPI Process carries no diagram geometry, so the layout is heuristic. Content survives the cycle completely: exporting the imported diagram reproduces the original document's information-model content object-for-object (an integration test pins this on the Tennessee Eastman benchmark; element order and per-run ids may differ).
+*File → Open file* takes a BPMN diagram or a DEXPI XML document and tells them apart by itself; dropping the file on the canvas does the same. A DEXPI 2.0 Process document opens as an editable diagram: process steps, typed ports, streams, subprocesses, instrumentation wiring, stream quantities with their qualifiers, and the full material library (templates, components, states, compositions) are reconstructed, and an obstacle-aware layout engine places everything automatically — DEXPI Process carries no diagram geometry, so the layout is heuristic. Content survives the cycle completely: exporting the imported diagram reproduces the original document's information-model content object-for-object (an integration test pins this on the Tennessee Eastman benchmark; element order and per-run ids may differ).
 
-Another page can hand the app a diagram in its link: `https://skhella.github.io/bpmn2dexpi/#bpmn=<payload>`, where the payload is the BPMN XML compressed with raw DEFLATE and written in base64url without padding (in Python: `base64.urlsafe_b64encode(zlib.compress(xml, 9, wbits=-15)).rstrip(b"=")`). The app opens it like *Import BPMN* (it replaces the diagram on the canvas) and then removes the fragment from the address bar. The fragment is never sent to the server, so the diagram stays in the browser as with a file import.
+Another page can hand the app a diagram in its link: `https://skhella.github.io/bpmn2dexpi/#bpmn=<payload>`, where the payload is the BPMN XML compressed with raw DEFLATE and written in base64url without padding (in Python: `base64.urlsafe_b64encode(zlib.compress(xml, 9, wbits=-15)).rstrip(b"=")`). The app opens it like *Open file* (it replaces the diagram on the canvas) and then removes the fragment from the address bar. The fragment is never sent to the server, so the diagram stays in the browser as with a file import.
 
-<img src="./examples/Web-Interface-Screenshot.png" alt="Web Interface Screenshot" width="90%" />
+<img src="./examples/Web-Interface-Screenshot.png" alt="The web interface with the Tennessee Eastman example" width="90%" />
+
+The palette button switches the colours: three plain themes and four playful ones, which also put a small picture of its DEXPI class on every step. Themes change the screen only; exported files, SVG included, always carry the standard colours.
+
+<img src="./examples/Web-Interface-Themes.png" alt="Four of the colour themes" width="90%" />
 
 ## Architecture
 
@@ -119,7 +123,7 @@ The same checks also run standalone on existing DEXPI 2.0 files from any tool: `
 
 A Profile is a DEXPI XML model file that adds project-specific classes or properties on top of the DEXPI 2.0 standard vocabulary — useful when your project needs concepts the standard doesn't cover. Profiles live per-session; re-import after page reload.
 
-- **Import** — UI: *Import ▾ → Import DEXPI Profile* (also in the DEXPI menu). CLI: `--profile FILE` (repeatable). Library: `profileXmls` option on `transformer.transform()`.
+- **Import** — UI: *Check → Import Profile*. CLI: `--profile FILE` (repeatable). Library: `profileXmls` option on `transformer.transform()`.
 - **Generate** — every DEXPI export produces its own Profile automatically (see [Profile imports in exported documents](#profile-imports-in-exported-documents)). To get the Profile on its own: UI: *Generate Profile*. CLI: `--generate-profile FILE` names where the export's Profile goes. Output is deterministic — safe to commit.
 
 Reference Profiles live in `examples/profiles/` (`sample-extension.xml`, `tep-generated.xml`).
@@ -188,7 +192,7 @@ Unit tests (transformer, registry, validation) plus an end-to-end integration be
 
 ## Based on Research
 
-To cite the tool itself, use the *Cite* button in the app footer or [CITATION.cff](./CITATION.cff). It implements the representation methodology described in:
+To cite the tool itself, use *Cite* in the app's help menu or [CITATION.cff](./CITATION.cff). It implements the representation methodology described in:
 
 > Shady Khella, Markus Schichtel, Erik Esche, Frauke Weichhardt, and Jens-Uwe Repke. *Representing DEXPI Process in BPMN 2.0 for graphical modeling and exchange of block flow and process flow diagrams*. Digital Chemical Engineering (2026), in press. DOI: [10.1016/j.dche.2026.100326](https://doi.org/10.1016/j.dche.2026.100326).
 

@@ -1,6 +1,7 @@
-import { useRef, useEffect, useState } from 'react';
+import { useRef, useEffect, useState, useCallback, useMemo } from 'react';
 import BpmnModeler from 'bpmn-js/lib/Modeler';
 import 'bpmn-js/dist/assets/diagram-js.css';
+import 'bpmn-js/dist/assets/bpmn-js.css';
 import 'bpmn-js/dist/assets/bpmn-font/css/bpmn.css';
 import dexpiExtension from './dexpi';
 import dexpiDescriptor from './dexpi/moddle/dexpi.json';
@@ -9,7 +10,7 @@ import { DataObjectPropertiesPanel } from './components/DataObjectPropertiesPane
 import { MaterialLibraryPanel } from './components/MaterialLibraryPanel';
 import { MaterialEditorPanel } from './components/MaterialEditorPanel';
 import { Neo4jExportModal } from './components/Neo4jExportModal';
-import { IntroGuide } from './components/IntroGuide';
+import { IntroGuide, StartPanel } from './components/IntroGuide';
 import { GuidedTour } from './components/GuidedTour';
 import { CiteDialog } from './components/CiteDialog';
 import { BpmnToDexpiTransformer } from './transformer/BpmnToDexpiTransformer';
@@ -27,9 +28,22 @@ import {
   isMaterialStatesContainer,
   isMaterialTemplatesContainer,
 } from './utils/materialContainers';
-import logoImg from './assets/cropped_logo_B2P.png';
+import { sniffDiagram } from './utils/sniffDiagram';
+import { TopBar } from './ui/TopBar';
+import { ViewBar } from './ui/ViewBar';
+import { Inspector } from './ui/Inspector';
+import { Finder, type FinderCommand } from './ui/Finder';
+import { Dialog } from './ui/Dialog';
+import { ExportDialog, type ExportFormat } from './ui/ExportDialog';
+import { FindingsDialog, type Findings } from './ui/FindingsDialog';
+import { Icon } from './ui/icons';
+import { describeElement } from './ui/describeElement';
+import { fitView, revealElement } from './ui/fitView';
+import { applyTheme, loadTheme, type Theme } from './ui/theme';
 import { version as appVersion } from '../package.json';
+import './ui/themes.css';
 import './App.css';
+import './ui/canvas.css';
 
 // Quiet project links shown in the app chrome: repository, the article the
 // tool accompanies, and a one-click issue form whose title is pre-tagged
@@ -39,9 +53,9 @@ const PAPER_URL = 'https://doi.org/10.1016/j.dche.2026.100326';
 const ISSUE_URL = `${REPO_URL}/issues/new?title=${encodeURIComponent(`[v${appVersion}] `)}`;
 
 const AUTOSAVE_KEY = 'bpmn2dexpi_autosave';
-// First-visit guide: set once the dialog has been dismissed, so it greets
-// each browser a single time (reopenable from the toolbar's Guide button).
-const INTRO_SEEN_KEY = 'bpmn2dexpi_intro_seen';
+
+// The DEXPI versions the export can write.
+const DEXPI_VERSIONS = [{ id: '2.0', label: 'DEXPI 2.0' }];
 
 // localStorage helpers — wrap every access so disabled-storage contexts
 // (Firefox strict-privacy, Safari ITP, sandboxed iframes, storage-quota
@@ -149,30 +163,6 @@ function refreshAllElementsAfterImport(bpmnModelerInstance: any): void {
   }
 }
 
-/**
- * Fit the diagram into the visible canvas, tolerating degenerate viewports.
- * fit-viewport derives scale and translation from the canvas container's
- * client box; when that box has no area (narrow screens where the
- * fixed-width properties panel consumes the whole row, calls that land
- * mid-layout) the math degenerates to non-finite values, which WebKit
- * rejects with "The provided value is non-finite" while Chromium tolerates
- * the same call. Fitting the view is cosmetic, so it must never fail the
- * operation that requested it (an import reported "Import failed" on
- * phones for exactly this): skip when there is no viewport area, and
- * swallow engine-specific geometry errors.
- */
-function fitViewportSafely(bpmnModelerInstance: any): void {
-  if (!bpmnModelerInstance) return;
-  try {
-    const canvas = bpmnModelerInstance.get('canvas') as any;
-    const container = typeof canvas.getContainer === 'function' ? canvas.getContainer() : null;
-    if (container && (container.clientWidth === 0 || container.clientHeight === 0)) return;
-    canvas.zoom('fit-viewport');
-  } catch (e) {
-    console.warn('fit-viewport skipped (non-fatal):', e);
-  }
-}
-
 function App() {
   const containerRef = useRef<HTMLDivElement>(null);
   const [modeler, setModeler] = useState<BpmnModeler | null>(null);
@@ -190,15 +180,13 @@ function App() {
   // explanation is longer than a one-liner and the file is valid DEXPI,
   // just the wrong part of the standard for this tool.
   const [pidImport, setPidImport] = useState<{ kind: 'plant' | 'proteus' | 'mixed'; detail: string; fileName: string } | null>(null);
-  const [_currentPlane, setCurrentPlane] = useState<string | null>(null);
-  const [planeStack, setPlaneStack] = useState<string[]>([]);
   const [showPorts, setShowPorts] = useState<boolean>(false);
-  // Empty-canvas onboarding hint. True while the diagram holds nothing but
-  // the root plane — a structural registry check, so autosave restores,
-  // imports, and element creation all flip it without extra wiring. The
-  // overlay renders pointer-events: none, so it never intercepts palette
-  // drags or canvas clicks.
+  // True while the diagram holds nothing but the root plane — a structural
+  // registry check, so autosave restores, imports, and element creation all
+  // flip it without extra wiring. An empty canvas shows the start panel,
+  // until the user picks "Blank canvas".
   const [canvasEmpty, setCanvasEmpty] = useState<boolean>(false);
+  const [startDismissed, setStartDismissed] = useState<boolean>(false);
   const [showMaterialLibrary, setShowMaterialLibrary] = useState<boolean>(false);
   // Strict-mode property-name fidelity validation toggle. Off by default
   // (DEXPI 2.0's permissive philosophy: any XSD-valid output is exchangeable,
@@ -217,31 +205,25 @@ function App() {
   const [loadedProfiles, setLoadedProfiles] = useState<{ name: string; xml: string }[]>([]);
   // Hidden file-input ref for the "Import DEXPI Profile" button.
   const profileFileInputRef = useRef<HTMLInputElement>(null);
-  // Popover state for the consolidated DEXPI menu (Strict + Import / Generate
-  // Profile + loaded-profile chips + Clear). The toolbar got crowded once
-  // every Profile-related control was top-level; collapsing them behind
-  // one menu button keeps the header readable while leaving Export DEXPI
-  // as the primary call-to-action.
-  const [showDexpiMenu, setShowDexpiMenu] = useState<boolean>(false);
-  // Same pattern for the consolidated Exports menu (Export BPMN / Export
-  // SVG / Neo4j). Export DEXPI XML stays as the primary toolbar action
-  // since it's the headline workflow; the secondary exports go behind one
-  // menu button so the toolbar isn't a row of single-purpose buttons.
-  const [showExportsMenu, setShowExportsMenu] = useState<boolean>(false);
-  // Same pattern again for the consolidated Import menu (Import BPMN /
-  // Import DEXPI XML). DEXPI files are converted to BPMN on import via the
-  // DexpiToBpmnTransformer's own heuristic layout (obstacle-aware routing,
-  // port anchoring, collision avoidance) — no ELK relayout on this branch.
-  const [showImportMenu, setShowImportMenu] = useState<boolean>(false);
+  // Guide dialog (what each shape becomes in DEXPI), from the Help menu.
+  const [showIntroGuide, setShowIntroGuide] = useState<boolean>(false);
 
-  // First-visit guide dialog. Opens automatically the first time a browser
-  // loads the app (no localStorage flag yet); afterwards only via the
-  // toolbar's Guide button. Lazy initializer keeps this render-deterministic.
-  const [showIntroGuide, setShowIntroGuide] = useState<boolean>(
-    () => safeLocalGetItem(INTRO_SEEN_KEY) === null,
-  );
+  // Ctrl+K finder over the model's elements and the app's commands.
+  const [showFinder, setShowFinder] = useState<boolean>(false);
 
-  // Citation dialog, opened from the footer's "Cite" affordance.
+  // Asks before "New diagram" throws the current one away.
+  const [confirmNew, setConfirmNew] = useState<boolean>(false);
+
+  // Dashes running along the streams, in flow direction.
+  const [flowing, setFlowing] = useState<boolean>(false);
+
+  // A file is being dragged over the window.
+  const [fileOver, setFileOver] = useState<boolean>(false);
+
+  const [theme, setTheme] = useState<Theme>(loadTheme);
+  useEffect(() => { applyTheme(theme); }, [theme]);
+
+  // Citation dialog, opened from the Help menu.
   const [showCiteDialog, setShowCiteDialog] = useState<boolean>(false);
 
   // Interactive step-by-step tour, entered from the intro guide.
@@ -253,21 +235,19 @@ function App() {
   // already downloaded by the time this populates); the modal exists so
   // the user knows the deliverable has fidelity gaps and can take a
   // one-click action (Generate Profile) to close them.
-  const [strictWarning, setStrictWarning] = useState<{
-    totalCount: number;
-    groups: { tier: string; key: string; count: number; sample: string }[];
-  } | null>(null);
+  const [strictWarning, setStrictWarning] = useState<Findings | null>(null);
   const [materialLibraryTab, setMaterialLibraryTab] = useState<'templates' | 'components' | 'states'>('templates');
   const [selectedMaterialItem, setSelectedMaterialItem] = useState<{type: 'template' | 'component' | 'state', data: any} | null>(null);
   const [showNeo4jModal, setShowNeo4jModal] = useState(false);
   const [neo4jExporting, setNeo4jExporting] = useState(false);
   const [neo4jProgress, setNeo4jProgress] = useState<{ current: number; total: number; stage: string } | null>(null);
 
-  // Pre-export dialog. Opens when the user clicks Export DEXPI XML; collects
+  // Export dialog: the chosen format while it is open, null while closed. For
+  // DEXPI it collects
   // the filename + model-metadata fields (projectName / projectDescription /
   // author) that previously hardcoded into handleExportDexpi. Values persist
   // across exports within the session so re-exports don't require retyping.
-  const [showExportDialog, setShowExportDialog] = useState<boolean>(false);
+  const [exportFormat, setExportFormat] = useState<ExportFormat | null>(null);
   const [exportOptions, setExportOptions] = useState<{
     filename: string;
     projectName: string;
@@ -280,15 +260,8 @@ function App() {
     author: 'bpmn2dexpi',
   });
 
-  // BPMN export filename dialog. BPMN doesn't carry the project / author
-  // metadata DEXPI does, so this is a single-field modal — but kept as a
-  // dedicated dialog rather than a native prompt() for visual consistency
-  // with the DEXPI export flow.
-  const [showBpmnExportDialog, setShowBpmnExportDialog] = useState<boolean>(false);
   const [bpmnExportFilename, setBpmnExportFilename] = useState<string>('process-model.bpmn');
 
-  // SVG export filename dialog — same single-field pattern.
-  const [showSvgExportDialog, setShowSvgExportDialog] = useState<boolean>(false);
   const [svgExportFilename, setSvgExportFilename] = useState<string>('process-diagram.svg');
 
   // Generate-Profile filename dialog. Derived output (not a user model
@@ -296,7 +269,6 @@ function App() {
   // dialogs for consistency.
   const [showProfileExportDialog, setShowProfileExportDialog] = useState<boolean>(false);
   const [profileExportFilename, setProfileExportFilename] = useState<string>('generated-profile.xml');
-  const isNavigatingBack = useRef(false);
   
   // Suppress native text selection for the duration of any diagram drag.
   // Safari anchors a page-wide selection when a drag that starts on an
@@ -518,76 +490,25 @@ function App() {
     }
   }, [showPorts, modeler]);
 
-  const navigateToParent = () => {
-    if (!modeler || planeStack.length === 0) return;
-
-    isNavigatingBack.current = true;
-    const canvas = modeler.get('canvas') as any;
-    const elementRegistry = modeler.get('elementRegistry') as any;
-
-    // Get parent plane ID from stack
-    const newStack = [...planeStack];
-    const parentId = newStack.pop();
-    setPlaneStack(newStack);
-
-    if (parentId) {
-      const parentElement = elementRegistry.get(parentId);
-      if (parentElement) {
-        canvas.setRootElement(parentElement);
-        fitViewportSafely(modeler);
-      }
-    }
-
-    // Reset flag after a short delay to allow root.set to process
-    setTimeout(() => {
-      isNavigatingBack.current = false;
-    }, 100);
-  };
-
   /**
-   * Reset the entire UI to its default state. Triggered by clicking the
-   * app logo / title (a familiar "home" affordance on most web apps).
-   * The underlying BPMN model is untouched — this only resets transient
-   * UI state, so it doesn't need a confirmation prompt:
-   *   - pop the subprocess plane stack to root and fit-viewport the canvas
-   *   - clear element / material-item selection
-   *   - close the Material Library overlay
-   *   - dismiss the DEXPI / Exports popover menus
-   *   - dismiss the strict-mode warning + all export dialogs + Neo4j modal
+   * Back to the whole process, from the name in the top bar: shows the top
+   * plane, fits it and closes every panel. The model is untouched, so this
+   * needs no confirmation.
    */
   const handleHomeReset = () => {
     if (!modeler) return;
-    // Navigate back to the bottom of the plane stack in one step. The stack
-    // holds parent ids in push order, so the bottom is the original top-level
-    // plane.
-    if (planeStack.length > 0) {
-      isNavigatingBack.current = true;
-      const elementRegistry = modeler.get('elementRegistry') as any;
-      const canvas = modeler.get('canvas') as any;
-      const rootId = planeStack[0];
-      const rootElement = elementRegistry.get(rootId);
-      if (rootElement) {
-        canvas.setRootElement(rootElement);
-      }
-      setPlaneStack([]);
-      setCurrentPlane(null);
-      setTimeout(() => { isNavigatingBack.current = false; }, 100);
-    }
-    // Zoom-to-fit even when no plane navigation happened — handles the
-    // common case of "I panned/zoomed and want to reset the view".
-    fitViewportSafely(modeler);
-    // Close every transient overlay so the user lands on a clean canvas.
-    setSelectedElement(null);
-    setSelectedMaterialItem(null);
+    const canvas = modeler.get('canvas') as any;
+    // Planes of collapsed subprocesses are the roots of type SubProcess.
+    const top = canvas.getRootElements().find((r: any) => r.type !== 'bpmn:SubProcess');
+    if (top && top !== canvas.getRootElement()) canvas.setRootElement(top);
+    closeInspector();
     setShowMaterialLibrary(false);
-    setShowDexpiMenu(false);
-    setShowExportsMenu(false);
-    setStrictWarning(null);
-    setShowNeo4jModal(false);
-    setShowExportDialog(false);
-    setShowBpmnExportDialog(false);
-    setShowSvgExportDialog(false);
-    setShowProfileExportDialog(false);
+    window.requestAnimationFrame(() => fitView(modeler));
+  };
+
+  const closeInspector = () => {
+    setSelectedMaterialItem(null);
+    if (modeler) (modeler.get('selection') as any).select(null);
   };
 
   useEffect(() => {
@@ -608,10 +529,7 @@ function App() {
     (window as any).__bpmn_modeler__ = bpmnModeler;
 
     const eventBus = bpmnModeler.get('eventBus') as any;
-    
-    // Track current root to detect navigation
-    let currentRootElement: any = null;
-    
+
     eventBus.on('selection.changed', (e: any) => {
       if (isDestroyed) return;
       const element = e.newSelection[0];
@@ -638,40 +556,6 @@ function App() {
       }
     });
 
-    // Track ALL plane changes - fires when clicking marker or navigating
-    eventBus.on('root.set', (e: any) => {
-      if (isDestroyed) return;
-      const newRoot = e.element;
-      
-      // Skip tracking if we're navigating back (to prevent adding to stack)
-      if (isNavigatingBack.current) {
-        if (newRoot) {
-          currentRootElement = newRoot;
-          setCurrentPlane(newRoot.id);
-        }
-        return;
-      }
-      
-      if (newRoot && currentRootElement) {
-        // When clicking into a subprocess, the new root will be the subprocess
-        if (newRoot.id !== currentRootElement.id) {
-          // If we're going INTO a subprocess (the new root is a subprocess)
-          // Add the PREVIOUS root (the parent) to the stack
-          if (newRoot.type === 'bpmn:SubProcess' || newRoot.businessObject.$type === 'bpmn:SubProcess') {
-            // IMPORTANT: Capture the previous root ID NOW before it changes
-            const previousRootId = currentRootElement.id;
-            setPlaneStack(prevStack => [...prevStack, previousRootId]);
-          }
-        }
-      }
-      
-      // Update currentRootElement AFTER we've captured the previous value
-      if (newRoot) {
-        currentRootElement = newRoot;
-        setCurrentPlane(newRoot.id);
-      }
-    });
-
     // Restore autosaved diagram or use initial empty diagram
     const savedXml = safeLocalGetItem(AUTOSAVE_KEY);
     const diagramToLoad = savedXml || initialDiagram;
@@ -682,12 +566,17 @@ function App() {
 
       refreshAllElementsAfterImport(bpmnModeler);
 
-      const canvas = bpmnModeler.get('canvas') as any;
-      fitViewportSafely(bpmnModeler);
+      fitView(bpmnModeler);
 
-      // Initialize currentRootElement after import is complete
-      currentRootElement = canvas.getRootElement();
-      
+      // Entering or leaving a subprocess shows all of that plane. Runs after
+      // bpmn-js has put its own scroll position back.
+      eventBus.on('root.set', () => {
+        // Two frames, so that a side panel closed by the same click is gone.
+        window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
+          if (!isDestroyed) fitView(bpmnModeler);
+        }));
+      });
+
       // Auto-save on every diagram change
       eventBus.on('commandStack.changed', () => {
         bpmnModeler.saveXML({ format: true }).then(({ xml }) => {
@@ -829,11 +718,6 @@ function App() {
     }
   };
 
-  const openExportBpmnDialog = () => {
-    if (!modeler) return;
-    setShowBpmnExportDialog(true);
-  };
-
   /**
    * Trigger a browser download of `content` as an XML file named `filename`.
    *
@@ -860,7 +744,7 @@ function App() {
   // fields are then passed into the actual transform via handleExportDexpi.
   const openExportDexpiDialog = () => {
     if (!modeler) return;
-    setShowExportDialog(true);
+    setExportFormat('dexpi');
   };
 
   const handleExportDexpi = async () => {
@@ -1041,11 +925,6 @@ function App() {
       console.error('SVG export failed:', err);
       setValidationError('SVG export failed: ' + (err as Error).message);
     }
-  };
-
-  const openExportSvgDialog = () => {
-    if (!modeler) return;
-    setShowSvgExportDialog(true);
   };
 
   const handleExportNeo4j = async (config: Neo4jConfig, _options: { clearDatabase: boolean }) => {
@@ -1245,35 +1124,34 @@ function App() {
       const { xml } = await modeler.saveXML({ format: true });
       if (xml) safeLocalSetItem(AUTOSAVE_KEY, xml);
       setValidationMessage(message);
-      // Reset navigation state
-      setPlaneStack([]);
-      setCurrentPlane(null);
-      fitViewportSafely(modeler);
+      fitView(modeler);
     } catch (err) {
       console.error('Import failed:', err);
       setValidationError('Import failed: ' + (err as Error).message);
     }
   };
 
-  const handleImportBpmn = () => {
+  // A file from the picker or dropped on the window. BPMN and DEXPI are told
+  // apart by their root element, so there is one way to open either.
+  const openDiagramFile = async (file: File) => {
+    if (!modeler) return;
+    if (sniffDiagram(await file.text()) === 'bpmn') await loadBpmnXml(await file.text());
+    else await importDexpiFile(file);
+  };
+
+  const handleOpenFile = () => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = '.bpmn,.xml';
-    input.onchange = async (e: any) => {
-      const file = e.target.files[0];
-      if (!file || !modeler) return;
-      await loadBpmnXml(await file.text());
+    input.accept = '.bpmn,.xml,.dexpi';
+    input.onchange = () => {
+      const file = input.files?.[0];
+      if (file) void openDiagramFile(file);
     };
     input.click();
   };
 
-  const handleImportDexpi = () => {
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.accept = '.xml,.dexpi';
-    input.onchange = async (e: any) => {
-      const file = e.target.files[0];
-      if (!file || !modeler) return;
+  const importDexpiFile = async (file: File) => {
+      if (!modeler) return;
 
       try {
         const dexpiXml = await file.text();
@@ -1302,11 +1180,7 @@ function App() {
         if (importer.lastImportCompanion) {
           setPidImport({ kind: 'mixed', detail: importer.lastImportCompanion.detail, fileName: file.name });
         }
-        // Reset navigation state
-        setPlaneStack([]);
-        setCurrentPlane(null);
-        const canvas = modeler.get('canvas') as any;
-        canvas.zoom('fit-viewport');
+        fitView(modeler);
       } catch (err) {
         console.error('DEXPI import failed:', err);
         if (err instanceof DexpiImportError && (err.kind === 'plant' || err.kind === 'proteus')) {
@@ -1315,13 +1189,6 @@ function App() {
           setValidationError('DEXPI import failed: ' + (err as Error).message);
         }
       }
-    };
-    input.click();
-  };
-
-  const closeIntroGuide = () => {
-    safeLocalSetItem(INTRO_SEEN_KEY, '1');
-    setShowIntroGuide(false);
   };
 
   // A diagram handed over in the link (#bpmn=…, see utils/openFromLink):
@@ -1339,504 +1206,273 @@ function App() {
     diagramFromHash(hash).then(async (xml) => {
       if (!xml) return;
       await loadBpmnXml(xml, 'Diagram opened from the link');
-      closeIntroGuide();
     }).catch((err: Error) => {
       setValidationError('Could not open the diagram from the link: ' + err.message);
     });
-    // loadBpmnXml and closeIntroGuide are recreated each render; the ref keeps this to one run
+    // loadBpmnXml is recreated each render; the ref keeps this to one run
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [modeler]);
 
   const handleLoadExample = async () => {
     await loadBpmnXml(tepExampleBpmn, 'Tennessee Eastman example loaded');
-    closeIntroGuide();
   };
 
   const handleStartTour = () => {
-    closeIntroGuide();
+    setShowIntroGuide(false);
     setShowTour(true);
   };
 
   const handleNewDiagram = async () => {
     if (!modeler) return;
-    if (!window.confirm('Start a new diagram? Any unsaved changes will be lost.')) return;
+    setConfirmNew(false);
     await modeler.importXML(preprocessBpmnXml(initialDiagram));
     refreshAllElementsAfterImport(modeler);
     safeLocalRemoveItem(AUTOSAVE_KEY);
-    setPlaneStack([]);
-    setCurrentPlane(null);
     setSelectedElement(null);
-    fitViewportSafely(modeler);
+    setStartDismissed(true);
+    fitView(modeler);
     setValidationMessage('New diagram created');
   };
 
-  return (
-    <div className="app">
-      <header className="app-header">
-        <div
-          role="button"
-          tabIndex={0}
-          aria-label="Reset to default view"
-          title="Reset to default view"
-          onClick={handleHomeReset}
-          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleHomeReset(); } }}
-          className="app-home-target"
-          style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', cursor: 'pointer' }}
-        >
-          <img src={logoImg} alt="bpmn2dexpi logo" style={{ height: '40px' }} />
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start' }}>
-            <h1 style={{ marginBottom: 0 }}>BPMN2DEXPI</h1>
-            <span style={{ fontSize: '0.9rem', fontWeight: 'normal', marginTop: 0 }}>DEXPI Process Modeling Tool</span>
-          </div>
-        </div>
-        <div className="toolbar">
-          {planeStack.length > 0 && (
-            <button onClick={navigateToParent} className="btn btn-nav" title="Back to parent">
-              ← Back to Parent
-            </button>
-          )}
-          <button
-            onClick={() => setShowPorts(!showPorts)}
-            className={`btn ${showPorts ? 'btn-active' : ''}`}
-            title="Toggle port visibility"
-            data-tour="ports-toggle"
-          >
-            {showPorts ? '● Ports: ON' : '○ Ports: OFF'}
-          </button>
-          <button
-            onClick={() => setShowIntroGuide(true)}
-            className="btn"
-            title="How to model a BFD/PFD with DEXPI semantics"
-          >
-            Guide
-          </button>
-          <button
-            onClick={() => setShowMaterialLibrary(!showMaterialLibrary)}
-            className={`btn ${showMaterialLibrary ? 'btn-active' : ''}`}
-            title="Toggle material library"
-          >
-            {showMaterialLibrary ? 'Materials' : 'Materials'}
-          </button>
-          <button onClick={handleNewDiagram} className="btn" title="Start a new empty diagram">New</button>
-          <div style={{ position: 'relative', display: 'inline-block' }}>
-            <button
-              onClick={() => setShowImportMenu(v => !v)}
-              className={`btn ${showImportMenu ? 'btn-active' : ''}`}
-              title="Import a BPMN diagram, a DEXPI XML file, or a DEXPI Profile"
-            >
-              Import ▾
-            </button>
-            {showImportMenu && (
-              <>
-                <div
-                  onClick={() => setShowImportMenu(false)}
-                  style={{ position: 'fixed', inset: 0, zIndex: 100, background: 'transparent' }}
-                />
-                <div
-                  role="menu"
-                  style={{
-                    position: 'absolute',
-                    top: 'calc(100% + 4px)',
-                    left: 0,
-                    zIndex: 101,
-                    minWidth: '200px',
-                    background: '#fff',
-                    color: '#222',
-                    border: '1px solid #ccc',
-                    borderRadius: '6px',
-                    boxShadow: '0 4px 12px rgba(0,0,0,0.12)',
-                    padding: '0.4em',
-                    fontSize: '0.85em',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '0.25em',
-                  }}
-                >
-                  <button
-                    onClick={() => { handleImportBpmn(); setShowImportMenu(false); }}
-                    className="btn"
-                    style={{ textAlign: 'left' }}
-                    title="Import a BPMN 2.0 diagram"
-                  >
-                    Import BPMN
-                  </button>
-                  <button
-                    onClick={() => { handleImportDexpi(); setShowImportMenu(false); }}
-                    className="btn"
-                    style={{ textAlign: 'left' }}
-                    title="Import a DEXPI 2.0 XML file and convert it to BPMN (heuristic layout)"
-                  >
-                    Import DEXPI XML
-                  </button>
-                  <button
-                    onClick={() => { profileFileInputRef.current?.click(); setShowImportMenu(false); }}
-                    className="btn"
-                    style={{ textAlign: 'left' }}
-                    title="Load a DEXPI Profile (extension classes / properties) for this session"
-                  >
-                    Import DEXPI Profile
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
-          <div style={{ position: 'relative', display: 'inline-block' }}>
-            <button
-              onClick={() => setShowExportsMenu(v => !v)}
-              className={`btn ${showExportsMenu ? 'btn-active' : ''}`}
-              title="Export BPMN, SVG, or to Neo4j"
-            >
-              Exports ▾
-            </button>
-            {showExportsMenu && (
-              <>
-                <div
-                  onClick={() => setShowExportsMenu(false)}
-                  style={{ position: 'fixed', inset: 0, zIndex: 100, background: 'transparent' }}
-                />
-                <div
-                  role="menu"
-                  style={{
-                    position: 'absolute',
-                    top: 'calc(100% + 4px)',
-                    right: 0,
-                    zIndex: 101,
-                    minWidth: '200px',
-                    background: '#fff',
-                    color: '#222',
-                    border: '1px solid #ccc',
-                    borderRadius: '6px',
-                    boxShadow: '0 4px 12px rgba(0,0,0,0.12)',
-                    padding: '0.4em',
-                    fontSize: '0.85em',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '0.25em',
-                  }}
-                >
-                  <button
-                    onClick={() => { openExportBpmnDialog(); setShowExportsMenu(false); }}
-                    className="btn"
-                    style={{ textAlign: 'left' }}
-                  >
-                    Export BPMN
-                  </button>
-                  <button
-                    onClick={() => { openExportSvgDialog(); setShowExportsMenu(false); }}
-                    className="btn"
-                    style={{ textAlign: 'left' }}
-                  >
-                    Export SVG
-                  </button>
-                  <button
-                    onClick={() => { setShowNeo4jModal(true); setShowExportsMenu(false); }}
-                    className="btn btn-neo4j"
-                    style={{ textAlign: 'left' }}
-                    title="Export to Neo4j Graph Database"
-                  >
-                    Export to Neo4j
-                  </button>
-                  <button
-                    onClick={() => { openExportDexpiDialog(); setShowExportsMenu(false); }}
-                    className="btn btn-primary"
-                    style={{ textAlign: 'left' }}
-                    title="Transform the BPMN model and export DEXPI 2.0 XML (also available as the primary toolbar button)"
-                  >
-                    Export DEXPI XML
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
-          <input
-            ref={profileFileInputRef}
-            type="file"
-            accept=".xml"
-            style={{ display: 'none' }}
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) handleImportProfile(f);
-              // Reset value so re-importing the same file re-fires onChange.
-              e.target.value = '';
-            }}
-          />
-          <div style={{ position: 'relative', display: 'inline-block' }}>
-            <button
-              onClick={() => setShowDexpiMenu(v => !v)}
-              className={`btn ${showDexpiMenu ? 'btn-active' : ''}`}
-              title="Strict-mode validation, Profile import, Profile generation"
-              data-tour="dexpi-menu"
-            >
-              {/* Surface a small "active" indicator when strict is on or
-                  any Profile is loaded, so users know there's session-state
-                  configured without opening the popover. */}
-              DEXPI {(strictMode || loadedProfiles.length > 0) ? '●' : ''} ▾
-            </button>
-            {showDexpiMenu && (
-              <>
-                {/* Click-outside-to-close backdrop. Transparent so it doesn't
-                    visually intrude; sized to cover the viewport. */}
-                <div
-                  onClick={() => setShowDexpiMenu(false)}
-                  style={{
-                    position: 'fixed',
-                    inset: 0,
-                    zIndex: 100,
-                    background: 'transparent',
-                  }}
-                />
-                <div
-                  role="menu"
-                  style={{
-                    position: 'absolute',
-                    top: 'calc(100% + 4px)',
-                    right: 0,
-                    zIndex: 101,
-                    minWidth: '300px',
-                    background: '#fff',
-                    color: '#222',
-                    border: '1px solid #ccc',
-                    borderRadius: '6px',
-                    boxShadow: '0 4px 12px rgba(0,0,0,0.12)',
-                    padding: '0.75em',
-                    fontSize: '0.85em',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '0.6em',
-                  }}
-                >
-                  <div style={{ fontWeight: 600, color: '#222' }}>Validate on DEXPI XML export</div>
-                  <label
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'flex-start',
-                      gap: '0.45em',
-                      cursor: 'pointer',
-                      color: '#222',
-                    }}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={strictMode}
-                      onChange={(e) => setStrictMode(e.target.checked)}
-                      style={{ margin: '3px 0 0 0' }}
-                      data-tour="strict-toggle"
-                    />
-                    <span>
-                      Strict property-name validation
-                      <div style={{ color: '#666', fontStyle: 'italic', fontSize: '0.9em', marginTop: '2px' }}>
-                        On Export DEXPI XML, additionally check that every property
-                        name resolves against Process.xml + Core.xml + loaded Profiles.
-                        Findings surface as warnings; export is never blocked.
-                      </div>
-                    </span>
-                  </label>
-                  <button
-                    onClick={() => { handleValidateNow(); setShowDexpiMenu(false); }}
-                    className="btn"
-                    data-tour="validate-now"
-                    title="Run the full five-tier strict validation against the current model without exporting. Findings show in the same warning dialog the export path uses."
-                  >
-                    Validate now
-                  </button>
-                  <hr style={{ border: 'none', borderTop: '1px solid #eee', margin: 0 }} />
-                  <div style={{ fontWeight: 600, color: '#222' }}>DEXPI Profiles</div>
-                  <div style={{ color: '#666', fontStyle: 'italic', fontSize: '0.9em' }}>
-                    A DEXPI Profile is an XML file declaring project-specific
-                    classes / properties beyond Process.xml + Core.xml.
-                    <strong> Import</strong> loads one into this session;
-                    <strong> Generate</strong> walks the current model and
-                    produces a Profile that closes every property-name
-                    fidelity gap — re-import the downloaded file to apply it.
-                    Generate works whether or not strict mode is on.
-                  </div>
-                  {loadedProfiles.length === 0 ? (
-                    <div style={{ color: '#666', fontStyle: 'italic' }}>
-                      No Profiles loaded. Profiles are per-session — re-import after page reload.
-                    </div>
-                  ) : (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25em' }}>
-                      {loadedProfiles.map(p => (
-                        <span
-                          key={p.name}
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '0.35em',
-                            fontSize: '0.85em',
-                            padding: '0.15em 0.5em',
-                            background: '#e6f4ea',
-                            border: '1px solid #b6dfb6',
-                            borderRadius: '0.5em',
-                          }}
-                          title={`Profile loaded: ${p.name}`}
-                        >
-                          {p.name}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                  <div style={{ display: 'flex', gap: '0.4em', flexWrap: 'wrap' }}>
-                    <button
-                      onClick={() => { profileFileInputRef.current?.click(); setShowDexpiMenu(false); }}
-                      className="btn"
-                      style={{ flex: '1 1 auto' }}
-                      data-tour="import-profile"
-                      title="Load a DEXPI Profile (project-specific extension schema)."
-                    >
-                      Import Profile
-                    </button>
-                    <button
-                      onClick={() => { openGenerateProfileDialog(); setShowDexpiMenu(false); }}
-                      className="btn"
-                      style={{ flex: '1 1 auto' }}
-                      data-tour="generate-profile-menu"
-                      title="Generate a DEXPI Profile from the current model that fills every metamodel-fidelity gap. Re-import the downloaded file to apply it."
-                    >
-                      Generate Profile
-                    </button>
-                    {loadedProfiles.length > 0 && (
-                      <button
-                        onClick={() => { handleClearProfiles(); setShowDexpiMenu(false); }}
-                        className="btn"
-                        style={{ flex: '0 0 auto' }}
-                        title="Unload all imported DEXPI Profiles"
-                      >
-                        Clear
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </>
-            )}
-          </div>
-          <button onClick={openExportDexpiDialog} className="btn btn-primary" data-tour="export-dexpi">Export DEXPI XML</button>
-        </div>
-      </header>
-      
-      <div className="app-content">
-        <div
-          className="canvas-container"
-          ref={containerRef}
-          onClick={() => {
-            // Close material editor panel when clicking on canvas
-            if (selectedMaterialItem) {
-              setSelectedMaterialItem(null);
-            }
-          }}
-        >
-          {canvasEmpty && (
-            <div
-              style={{
-                position: 'absolute',
-                inset: 0,
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '0.6em',
-                textAlign: 'center',
-                padding: '0 18%',
-                pointerEvents: 'none',
-                userSelect: 'none',
-                WebkitUserSelect: 'none',
-                zIndex: 5,
-                color: '#98a3ab',
-              }}
-            >
-              <div style={{ fontSize: '1.05rem', fontWeight: 500 }}>
-                Drag a start event from the palette to begin modeling
-              </div>
-              <div style={{ fontSize: '0.85rem', maxWidth: '460px', lineHeight: 1.5 }}>
-                Start events become DEXPI Sources, tasks become ProcessSteps,
-                and sequence flows become Streams. Toggle Ports in the toolbar
-                to show the DEXPI ports created when you connect elements.
-              </div>
-            </div>
-          )}
-        </div>
-        
-        {showMaterialLibrary && (
-          <>
-            <div 
-              className="material-library-overlay" 
-              onClick={() => setShowMaterialLibrary(false)}
-            ></div>
-            <div className="material-library-container">
-              <MaterialLibraryPanel 
-                modeler={modeler} 
-                initialTab={materialLibraryTab}
-                onSelectItem={setSelectedMaterialItem}
-                selectedItemId={selectedMaterialItem?.data.uid}
-              />
-            </div>
-          </>
-        )}
-        
-        <div className="properties-panel">
-          {selectedMaterialItem ? (
-            <MaterialEditorPanel 
-              item={selectedMaterialItem} 
-              modeler={modeler}
-              onClose={() => setSelectedMaterialItem(null)}
-            />
-          ) : selectedElement && (selectedElement.type === 'bpmn:DataObjectReference' || selectedElement.type === 'bpmn:DataObject') ? (
-            <DataObjectPropertiesPanel element={selectedElement} modeler={modeler} />
-          ) : selectedElement && selectedElement.type !== 'bpmn:SequenceFlow' && selectedElement.type !== 'bpmn:Association' && selectedElement.type !== 'bpmn:DataOutputAssociation' && selectedElement.type !== 'bpmn:DataInputAssociation' ? (
-            <DexpiPropertiesPanel element={selectedElement} modeler={modeler} loadedProfiles={loadedProfiles} />
-          ) : selectedElement && (selectedElement.type === 'bpmn:SequenceFlow' || selectedElement.type === 'bpmn:Association' || selectedElement.type === 'bpmn:DataOutputAssociation' || selectedElement.type === 'bpmn:DataInputAssociation') ? (
-            <StreamPropertiesPanel element={selectedElement} modeler={modeler} loadedProfiles={loadedProfiles} />
-          ) : (
-            <div className="no-selection">
-              <p>Select an element to view properties</p>
-            </div>
-          )}
-        </div>
-      </div>
+  const askForNew = () => { if (canvasEmpty) setStartDismissed(false); else setConfirmNew(true); };
 
-      {/* Permanent slim footer: release version on the left; repository,
-          article, and a pre-versioned issue form on the right. The issue
-          link's title prefix means bug reports arrive tagged with the
-          release they were seen on. */}
-      <footer
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          padding: '3px 14px',
-          fontSize: '0.74rem',
-          color: '#5f6b74',
-          background: '#f2f4f5',
-          borderTop: '1px solid #ddd',
-          flexShrink: 0,
+  // Ctrl+K / Cmd+K opens the finder from anywhere.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setShowFinder((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, []);
+  const closeFinder = useCallback(() => setShowFinder(false), []);
+
+  // Keep a selected shape clear of the panel that opens for it.
+  useEffect(() => {
+    if (!modeler || !selectedElement) return;
+    const frame = window.requestAnimationFrame(() => revealElement(modeler, selectedElement));
+    return () => window.cancelAnimationFrame(frame);
+  }, [modeler, selectedElement]);
+
+  // The heading of the inspector follows renames and class changes.
+  const [, setModelRevision] = useState(0);
+  useEffect(() => {
+    if (!modeler) return;
+    const eventBus = modeler.get('eventBus') as any;
+    const bump = () => setModelRevision((n) => n + 1);
+    eventBus.on('commandStack.changed', bump);
+    return () => eventBus.off('commandStack.changed', bump);
+  }, [modeler]);
+
+  // Good news leaves by itself, after time to read it; errors stay.
+  useEffect(() => {
+    if (!validationMessage || validationTone === 'error') return;
+    const timer = window.setTimeout(() => setValidationMessageText(''), Math.max(6000, validationMessage.length * 70));
+    return () => window.clearTimeout(timer);
+  }, [validationMessage, validationTone]);
+
+  const latest = {
+    new: askForNew, open: handleOpenFile, example: handleLoadExample, export: openExportDexpiDialog,
+    validate: handleValidateNow, profile: () => profileFileInputRef.current?.click(), generate: openGenerateProfileDialog,
+    guide: () => setShowIntroGuide(true), tour: handleStartTour,
+  };
+  const latestRef = useRef(latest);
+  useEffect(() => { latestRef.current = latest; });
+  const commands = useMemo<FinderCommand[]>(() => [
+    { label: 'Export', icon: 'export', run: () => latestRef.current.export() },
+    { label: 'Validate now', icon: 'check', run: () => latestRef.current.validate() },
+    { label: 'Open file', icon: 'open', run: () => latestRef.current.open() },
+    { label: 'New diagram', icon: 'blank', run: () => latestRef.current.new() },
+    { label: 'Open the example', icon: 'example', run: () => latestRef.current.example() },
+    { label: 'Show or hide ports', icon: 'ports', run: () => setShowPorts((v) => !v) },
+    { label: 'Material library', icon: 'materials', run: () => setShowMaterialLibrary((v) => !v) },
+    { label: 'Import Profile', icon: 'profile', run: () => latestRef.current.profile() },
+    { label: 'Generate Profile', icon: 'profile', run: () => latestRef.current.generate() },
+    { label: 'Let the streams flow', icon: 'play', run: () => setFlowing((v) => !v) },
+    { label: 'Guide', icon: 'help', run: () => latestRef.current.guide() },
+    { label: 'Take the tour', icon: 'tour', run: () => latestRef.current.tour() },
+  ], []);
+
+  const version = { versions: DEXPI_VERSIONS, value: DEXPI_VERSIONS[0].id, onChange: () => {} };
+  const showStart = canvasEmpty && !startDismissed && !showTour;
+
+  const runExport = () => {
+    const format = exportFormat;
+    setExportFormat(null);
+    if (format === 'dexpi') void handleExportDexpi();
+    else if (format === 'bpmn') void handleExportBpmn();
+    else if (format === 'svg') void handleExportSvg();
+  };
+
+  const inspector = () => {
+    if (selectedMaterialItem) {
+      return (
+        <Inspector
+          kind={`Material ${selectedMaterialItem.type}`}
+          name={selectedMaterialItem.data.label || selectedMaterialItem.data.identifier || ''}
+          onClose={() => setSelectedMaterialItem(null)}
+        >
+          <MaterialEditorPanel item={selectedMaterialItem} modeler={modeler} onClose={() => setSelectedMaterialItem(null)} />
+        </Inspector>
+      );
+    }
+    if (!selectedElement) return null;
+    const info = describeElement(selectedElement);
+    const type = selectedElement.type;
+    const isData = type === 'bpmn:DataObjectReference' || type === 'bpmn:DataObject';
+    const isStream = ['bpmn:SequenceFlow', 'bpmn:Association', 'bpmn:DataOutputAssociation', 'bpmn:DataInputAssociation'].includes(type);
+    return (
+      <Inspector kind={info.kind} name={info.name} figure={info.figure} onClose={closeInspector}>
+        {isData ? <DataObjectPropertiesPanel element={selectedElement} modeler={modeler} />
+          : isStream ? <StreamPropertiesPanel element={selectedElement} modeler={modeler} loadedProfiles={loadedProfiles} />
+            : <DexpiPropertiesPanel element={selectedElement} modeler={modeler} loadedProfiles={loadedProfiles} />}
+      </Inspector>
+    );
+  };
+
+  return (
+    <div
+      className={`app${flowing ? ' is-flowing' : ''}`}
+      onDragOver={(e) => {
+        if (!e.dataTransfer.types.includes('Files')) return;
+        e.preventDefault();
+        setFileOver(true);
+      }}
+      onDragLeave={(e) => { if (!e.relatedTarget) setFileOver(false); }}
+      onDrop={(e) => {
+        if (!e.dataTransfer.types.includes('Files')) return;
+        e.preventDefault();
+        setFileOver(false);
+        const file = e.dataTransfer.files[0];
+        if (file) void openDiagramFile(file);
+      }}
+    >
+      <div
+        className="canvas-container"
+        ref={containerRef}
+        onClick={() => {
+          // Close material editor panel when clicking on canvas
+          if (selectedMaterialItem) {
+            setSelectedMaterialItem(null);
+          }
         }}
-      >
-        <span>BPMN2DEXPI v{appVersion}</span>
-        <span style={{ display: 'flex', gap: '16px' }}>
-          <a href={REPO_URL} target="_blank" rel="noreferrer" style={{ color: '#46586a', textDecoration: 'none' }}>GitHub</a>
-          <a href={PAPER_URL} target="_blank" rel="noreferrer" style={{ color: '#46586a', textDecoration: 'none' }}>Paper</a>
-          <button
-            onClick={() => setShowCiteDialog(true)}
-            style={{
-              background: 'none',
-              border: 'none',
-              padding: 0,
-              font: 'inherit',
-              color: '#46586a',
-              cursor: 'pointer',
-            }}
-          >
-            Cite
-          </button>
-          <a href={ISSUE_URL} target="_blank" rel="noreferrer" style={{ color: '#46586a', textDecoration: 'none' }}>Report an issue</a>
-        </span>
-      </footer>
+      />
+
+      <TopBar
+        onHome={handleHomeReset}
+        onNew={askForNew}
+        onOpenFile={handleOpenFile}
+        onOpenExample={handleLoadExample}
+        onImportProfile={() => profileFileInputRef.current?.click()}
+        onGenerateProfile={openGenerateProfileDialog}
+        onClearProfiles={handleClearProfiles}
+        loadedProfiles={loadedProfiles}
+        strictMode={strictMode}
+        onStrictModeChange={setStrictMode}
+        onValidate={handleValidateNow}
+        onSearch={() => setShowFinder(true)}
+        showPorts={showPorts}
+        onTogglePorts={() => setShowPorts(!showPorts)}
+        showMaterials={showMaterialLibrary}
+        onToggleMaterials={() => setShowMaterialLibrary(!showMaterialLibrary)}
+        theme={theme}
+        onThemeChange={setTheme}
+        onGuide={() => setShowIntroGuide(true)}
+        onTour={handleStartTour}
+        onCite={() => setShowCiteDialog(true)}
+        onExport={openExportDexpiDialog}
+        version={version}
+        links={[
+          { label: 'GitHub', href: REPO_URL },
+          { label: 'Paper', href: PAPER_URL },
+          { label: 'Report an issue', href: ISSUE_URL },
+        ]}
+        appVersion={appVersion}
+      />
+      <input
+        ref={profileFileInputRef}
+        type="file"
+        accept=".xml"
+        hidden
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) handleImportProfile(f);
+          // Reset value so re-importing the same file re-fires onChange.
+          e.target.value = '';
+        }}
+      />
+
+      {showStart && (
+        <StartPanel
+          onStartTour={handleStartTour}
+          onLoadExample={handleLoadExample}
+          onOpenFile={handleOpenFile}
+          onBlank={() => setStartDismissed(true)}
+        />
+      )}
+      {canvasEmpty && startDismissed && !showTour && (
+        <p className="empty-hint">Drag a source from the left to begin.</p>
+      )}
+
+      {showMaterialLibrary && (
+        <aside className="library" aria-label="Material library">
+          <button className="icon-btn library-close" onClick={() => setShowMaterialLibrary(false)} aria-label="Close" title="Close"><Icon name="close" /></button>
+          <MaterialLibraryPanel
+            modeler={modeler}
+            initialTab={materialLibraryTab}
+            onSelectItem={setSelectedMaterialItem}
+            selectedItemId={selectedMaterialItem?.data.uid}
+          />
+        </aside>
+      )}
+
+      {inspector()}
+
+      <ViewBar modeler={modeler} flowing={flowing} onToggleFlowing={() => setFlowing(!flowing)} />
+
+      {fileOver && <div className="drop-target">Drop a BPMN or DEXPI file to open it</div>}
 
       {validationMessage && (
-        <div className={`validation-message${validationTone === 'error' ? ' validation-message--error' : ''}`} role={validationTone === 'error' ? 'alert' : 'status'}>
-          {validationMessage}
-          <button onClick={() => setValidationMessage('')} className="btn-close">×</button>
+        <div className={`toast${validationTone === 'error' ? ' toast-error' : ''}`} role={validationTone === 'error' ? 'alert' : 'status'}>
+          <span>{validationMessage}</span>
+          <button onClick={() => setValidationMessage('')} className="icon-btn" aria-label="Close"><Icon name="close" /></button>
         </div>
+      )}
+
+      {showFinder && <Finder modeler={modeler} commands={commands} onClose={closeFinder} />}
+
+      {exportFormat && (
+        <ExportDialog
+          format={exportFormat}
+          onFormatChange={setExportFormat}
+          dexpi={exportOptions}
+          onDexpiChange={(patch) => setExportOptions({ ...exportOptions, ...patch })}
+          bpmnFilename={bpmnExportFilename}
+          onBpmnFilenameChange={setBpmnExportFilename}
+          svgFilename={svgExportFilename}
+          onSvgFilenameChange={setSvgExportFilename}
+          version={version}
+          onNeo4j={() => { setExportFormat(null); setShowNeo4jModal(true); }}
+          onExport={runExport}
+          onClose={() => setExportFormat(null)}
+        />
+      )}
+
+      {confirmNew && (
+        <Dialog
+          title="Start a new diagram?"
+          titleId="new-dialog-title"
+          onClose={() => setConfirmNew(false)}
+          width={420}
+          footer={<>
+            <button className="btn" onClick={() => setConfirmNew(false)}>Keep this one</button>
+            <button className="btn btn-primary" onClick={handleNewDiagram}>Start new</button>
+          </>}
+        >
+          <p>The diagram on the canvas will be gone. Export it as BPMN first if you still need it.</p>
+        </Dialog>
       )}
 
       {pidImport && (
@@ -1849,119 +1485,13 @@ function App() {
       )}
 
       {strictWarning && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="strict-warning-title"
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(0,0,0,0.4)',
-            zIndex: 1000,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}
-          onClick={(e) => {
-            // Click on backdrop (not the dialog) dismisses.
-            if (e.target === e.currentTarget) setStrictWarning(null);
-          }}
-        >
-          <div
-            style={{
-              background: '#fff',
-              color: '#222',
-              borderRadius: '8px',
-              boxShadow: '0 8px 24px rgba(0,0,0,0.2)',
-              padding: '1.25em',
-              maxWidth: '560px',
-              width: '90%',
-              maxHeight: '80vh',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '0.85em',
-            }}
-          >
-            <h3 id="strict-warning-title" style={{ margin: 0, color: '#b26a00', display: 'flex', alignItems: 'center', gap: '0.4em' }}>
-              ⚠ Strict-mode validation warnings
-            </h3>
-            <div style={{ fontSize: '0.9em', color: '#444' }}>
-              The DEXPI XML was exported successfully — DEXPI 2.0's permissive
-              philosophy means XSD-valid output is exchangeable. However,
-              strict-mode validation found{' '}
-              <strong>{strictWarning.totalCount} occurrence{strictWarning.totalCount === 1 ? '' : 's'}</strong>{' '}
-              of {strictWarning.groups.length} unique{' '}
-              fidelity gap{strictWarning.groups.length === 1 ? '' : 's'} across the
-              five post-XSD tiers (property-name + kind, data-type, reference
-              target-class, cardinality, class existence) against
-              Process.xml + Core.xml{loadedProfiles.length > 0 ? ' + the loaded Profile(s)' : ''}.
-            </div>
-            <div
-              style={{
-                background: '#fff8e1',
-                border: '1px solid #ffe082',
-                borderRadius: '4px',
-                padding: '0.6em 0.75em',
-                fontSize: '0.85em',
-                maxHeight: '260px',
-                overflowY: 'auto',
-              }}
-            >
-              {(() => {
-                // Render groups bucketed by tier so the user sees which kind
-                // of fidelity gap each violation belongs to.
-                const byTier = new Map<string, typeof strictWarning.groups>();
-                for (const g of strictWarning.groups) {
-                  let arr = byTier.get(g.tier);
-                  if (!arr) { arr = []; byTier.set(g.tier, arr); }
-                  arr.push(g);
-                }
-                return Array.from(byTier).map(([tier, items]) => (
-                  <div key={tier} style={{ marginBottom: '0.7em' }}>
-                    <div style={{ color: '#444', fontWeight: 600, fontSize: '0.85em', marginBottom: '0.2em' }}>
-                      {tier} ({items.reduce((n, x) => n + x.count, 0)})
-                    </div>
-                    {items.map(g => (
-                      <div key={`${tier}::${g.key}`} style={{ marginBottom: '0.4em', marginLeft: '0.6em' }}>
-                        <code style={{ color: '#b26a00', fontWeight: 600 }}>✗ {g.key}</code>
-                        {g.count > 1 && <span style={{ color: '#666' }}> &nbsp;×{g.count}</span>}
-                        {g.sample && (
-                          <div style={{ color: '#555', fontSize: '0.85em', marginLeft: '1.2em' }}>
-                            e.g. <code>{g.sample}</code>
-                          </div>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                ));
-              })()}
-            </div>
-            <div style={{ fontSize: '0.85em', color: '#444' }}>
-              These typically indicate project-specific extensions or schema
-              gaps. Generate Profile walks the model and produces a Profile
-              XML that closes every fidelity gap; re-import the downloaded
-              file (or load it in another session) to make strict mode
-              accept this model.
-            </div>
-            <div style={{ display: 'flex', gap: '0.5em', justifyContent: 'flex-end' }}>
-              <button
-                onClick={() => setStrictWarning(null)}
-                className="btn"
-              >
-                Dismiss
-              </button>
-              <button
-                onClick={() => { setStrictWarning(null); openGenerateProfileDialog(); }}
-                className="btn btn-primary"
-                data-tour="generate-profile"
-              >
-                Generate Profile
-              </button>
-            </div>
-          </div>
-        </div>
+        <FindingsDialog
+          findings={strictWarning}
+          onClose={() => setStrictWarning(null)}
+          onGenerateProfile={() => { setStrictWarning(null); openGenerateProfileDialog(); }}
+        />
       )}
-      
+
       <Neo4jExportModal
         isOpen={showNeo4jModal}
         onClose={() => setShowNeo4jModal(false)}
@@ -1970,12 +1500,7 @@ function App() {
         progress={neo4jProgress}
       />
 
-      <IntroGuide
-        open={showIntroGuide}
-        onClose={closeIntroGuide}
-        onLoadExample={handleLoadExample}
-        onStartTour={handleStartTour}
-      />
+      {showIntroGuide && <IntroGuide onClose={() => setShowIntroGuide(false)} onStartTour={handleStartTour} />}
 
       <GuidedTour
         active={showTour}
@@ -1983,292 +1508,36 @@ function App() {
         onExit={() => setShowTour(false)}
       />
 
-      <CiteDialog
-        open={showCiteDialog}
-        onClose={() => setShowCiteDialog(false)}
-      />
+      <CiteDialog open={showCiteDialog} onClose={() => setShowCiteDialog(false)} />
 
       {showProfileExportDialog && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="profile-export-dialog-title"
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(0,0,0,0.4)',
-            zIndex: 1000,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setShowProfileExportDialog(false);
-          }}
+        <Dialog
+          title="Generate a Profile"
+          titleId="profile-export-dialog-title"
+          onClose={() => setShowProfileExportDialog(false)}
+          width={460}
+          footer={<>
+            <button className="btn" onClick={() => setShowProfileExportDialog(false)}>Cancel</button>
+            <button
+              className="btn btn-primary"
+              onClick={() => { setShowProfileExportDialog(false); handleGenerateProfile(); }}
+              data-tour="profile-generate-confirm"
+            >
+              Generate
+            </button>
+          </>}
         >
-          <div
-            style={{
-              background: '#fff',
-              color: '#222',
-              borderRadius: '8px',
-              boxShadow: '0 8px 24px rgba(0,0,0,0.2)',
-              padding: '1.25em',
-              maxWidth: '480px',
-              width: '90%',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '0.85em',
-            }}
-          >
-            <h3 id="profile-export-dialog-title" style={{ margin: 0 }}>Generate DEXPI Profile</h3>
-            <div style={{ fontSize: '0.85em', color: '#555' }}>
-              Walks the current model, infers project-specific class /
-              property extensions, and downloads a deterministic Profile
-              XML that closes any strict-mode fidelity gaps. Re-import the
-              file to apply it in this session.
-            </div>
-
-            <div className="form-group">
-              <label>Filename:</label>
-              <input
-                type="text"
-                value={profileExportFilename}
-                onChange={(e) => setProfileExportFilename(e.target.value)}
-                placeholder="generated-profile.xml"
-              />
-            </div>
-
-            <div style={{ display: 'flex', gap: '0.5em', justifyContent: 'flex-end' }}>
-              <button onClick={() => setShowProfileExportDialog(false)} className="btn">
-                Cancel
-              </button>
-              <button
-                onClick={() => { setShowProfileExportDialog(false); handleGenerateProfile(); }}
-                className="btn btn-primary"
-                data-tour="profile-generate-confirm"
-              >
-                Generate
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {showSvgExportDialog && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="svg-export-dialog-title"
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(0,0,0,0.4)',
-            zIndex: 1000,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setShowSvgExportDialog(false);
-          }}
-        >
-          <div
-            style={{
-              background: '#fff',
-              color: '#222',
-              borderRadius: '8px',
-              boxShadow: '0 8px 24px rgba(0,0,0,0.2)',
-              padding: '1.25em',
-              maxWidth: '480px',
-              width: '90%',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '0.85em',
-            }}
-          >
-            <h3 id="svg-export-dialog-title" style={{ margin: 0 }}>Export SVG</h3>
-            <div style={{ fontSize: '0.85em', color: '#555' }}>
-              Saves the current diagram as a vector SVG for embedding in
-              documents or publications.
-            </div>
-
-            <div className="form-group">
-              <label>Filename:</label>
-              <input
-                type="text"
-                value={svgExportFilename}
-                onChange={(e) => setSvgExportFilename(e.target.value)}
-                placeholder="process-diagram.svg"
-              />
-            </div>
-
-            <div style={{ display: 'flex', gap: '0.5em', justifyContent: 'flex-end' }}>
-              <button onClick={() => setShowSvgExportDialog(false)} className="btn">
-                Cancel
-              </button>
-              <button
-                onClick={() => { setShowSvgExportDialog(false); handleExportSvg(); }}
-                className="btn btn-primary"
-              >
-                Export
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {showBpmnExportDialog && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="bpmn-export-dialog-title"
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(0,0,0,0.4)',
-            zIndex: 1000,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setShowBpmnExportDialog(false);
-          }}
-        >
-          <div
-            style={{
-              background: '#fff',
-              color: '#222',
-              borderRadius: '8px',
-              boxShadow: '0 8px 24px rgba(0,0,0,0.2)',
-              padding: '1.25em',
-              maxWidth: '480px',
-              width: '90%',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '0.85em',
-            }}
-          >
-            <h3 id="bpmn-export-dialog-title" style={{ margin: 0 }}>Export BPMN</h3>
-            <div style={{ fontSize: '0.85em', color: '#555' }}>
-              Saves the current diagram (DEXPI annotations included) as a
-              BPMN 2.0 XML file. Import it again later to continue editing.
-            </div>
-
-            <div className="form-group">
-              <label>Filename:</label>
-              <input
-                type="text"
-                value={bpmnExportFilename}
-                onChange={(e) => setBpmnExportFilename(e.target.value)}
-                placeholder="process-model.bpmn"
-              />
-            </div>
-
-            <div style={{ display: 'flex', gap: '0.5em', justifyContent: 'flex-end' }}>
-              <button onClick={() => setShowBpmnExportDialog(false)} className="btn">
-                Cancel
-              </button>
-              <button
-                onClick={() => { setShowBpmnExportDialog(false); handleExportBpmn(); }}
-                className="btn btn-primary"
-              >
-                Export
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {showExportDialog && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="export-dialog-title"
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(0,0,0,0.4)',
-            zIndex: 1000,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setShowExportDialog(false);
-          }}
-        >
-          <div
-            style={{
-              background: '#fff',
-              color: '#222',
-              borderRadius: '8px',
-              boxShadow: '0 8px 24px rgba(0,0,0,0.2)',
-              padding: '1.25em',
-              maxWidth: '480px',
-              width: '90%',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '0.85em',
-            }}
-          >
-            <h3 id="export-dialog-title" style={{ margin: 0 }}>Export DEXPI XML</h3>
-            <div style={{ fontSize: '0.85em', color: '#555' }}>
-              These values are embedded in the exported DEXPI Model (project
-              name, description, author) and used as the download filename.
-              Defaults match the previous hardcoded export.
-            </div>
-
-            <div className="form-group">
-              <label>Filename:</label>
-              <input
-                type="text"
-                value={exportOptions.filename}
-                onChange={(e) => setExportOptions({ ...exportOptions, filename: e.target.value })}
-                placeholder="process-model-dexpi.xml"
-              />
-            </div>
-
-            <div className="form-group">
-              <label>Project name:</label>
-              <input
-                type="text"
-                value={exportOptions.projectName}
-                onChange={(e) => setExportOptions({ ...exportOptions, projectName: e.target.value })}
-              />
-            </div>
-
-            <div className="form-group">
-              <label>Project description:</label>
-              <input
-                type="text"
-                value={exportOptions.projectDescription}
-                onChange={(e) => setExportOptions({ ...exportOptions, projectDescription: e.target.value })}
-              />
-            </div>
-
-            <div className="form-group">
-              <label>Author:</label>
-              <input
-                type="text"
-                value={exportOptions.author}
-                onChange={(e) => setExportOptions({ ...exportOptions, author: e.target.value })}
-              />
-            </div>
-
-            <div style={{ display: 'flex', gap: '0.5em', justifyContent: 'flex-end' }}>
-              <button onClick={() => setShowExportDialog(false)} className="btn">
-                Cancel
-              </button>
-              <button
-                onClick={() => { setShowExportDialog(false); handleExportDexpi(); }}
-                className="btn btn-primary"
-              >
-                Export
-              </button>
-            </div>
-          </div>
-        </div>
+          <p>Writes an XML file that declares every class and property this model uses beyond DEXPI. Import it to use it here.</p>
+          <label className="field">
+            <span>File name</span>
+            <input
+              type="text"
+              value={profileExportFilename}
+              onChange={(e) => setProfileExportFilename(e.target.value)}
+              placeholder="generated-profile.xml"
+            />
+          </label>
+        </Dialog>
       )}
     </div>
   );

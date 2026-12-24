@@ -1,5 +1,5 @@
 /**
- * Citation dialog, opened from the footer's "Cite" affordance.
+ * Citation dialog, opened from the Help menu.
  *
  * Gives users a ready-to-paste reference for the article the tool
  * accompanies: the formatted citation, a BibTeX block with a copy
@@ -8,6 +8,7 @@
  * the README's "Based on Research" section.
  */
 import { useState } from 'react';
+import { Dialog } from '../ui/Dialog';
 
 interface CiteDialogProps {
   open: boolean;
@@ -58,45 +59,18 @@ export function CiteDialog({ open, onClose }: CiteDialogProps) {
   };
 
   return (
-    <div
-      style={{
-        position: 'fixed',
-        inset: 0,
-        background: 'rgba(0,0,0,0.4)',
-        zIndex: 1000,
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-      }}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) handleClose();
-      }}
+    <Dialog
+      title="Cite BPMN2DEXPI"
+      titleId="cite-dialog-title"
+      onClose={handleClose}
+      width={640}
+      footer={<button className="btn" onClick={handleClose}>Close</button>}
     >
-      <div
-        role="dialog"
-        aria-labelledby="cite-dialog-title"
-        style={{
-          background: '#fff',
-          color: '#222',
-          borderRadius: '8px',
-          boxShadow: '0 8px 24px rgba(0,0,0,0.2)',
-          padding: '1.25em',
-          maxWidth: '640px',
-          width: '90%',
-          maxHeight: '85vh',
-          overflowY: 'auto',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '0.85em',
-        }}
-      >
-        <h3 id="cite-dialog-title" style={{ margin: 0 }}>Cite BPMN2DEXPI</h3>
-
-        <div style={{ fontSize: '0.9em', color: '#444' }}>
+        <div style={{ fontSize: '0.9em', color: 'var(--ink-2)' }}>
           If you use this tool in your work, please cite the article:
         </div>
 
-        <div style={{ fontSize: '0.9em', color: '#222', padding: '0.6em 0.8em', background: '#f6f8f9', borderLeft: '3px solid #3498db', borderRadius: '3px' }}>
+        <div style={{ fontSize: '0.9em', color: 'var(--ink)', padding: '0.6em 0.8em', background: 'var(--surface-2)', borderLeft: '3px solid var(--focus)', borderRadius: '3px' }}>
           Shady Khella, Markus Schichtel, Erik Esche, Frauke Weichhardt, and
           Jens-Uwe Repke. <em>Representing DEXPI Process in BPMN 2.0 for
           graphical modeling and exchange of block flow and process flow
@@ -116,8 +90,8 @@ export function CiteDialog({ open, onClose }: CiteDialogProps) {
             style={{
               margin: 0,
               padding: '0.7em',
-              background: '#f5f5f5',
-              border: '1px solid #ddd',
+              background: 'var(--surface-2)',
+              border: '1px solid var(--line)',
               borderRadius: '4px',
               fontSize: '0.75em',
               lineHeight: 1.45,
@@ -127,16 +101,11 @@ export function CiteDialog({ open, onClose }: CiteDialogProps) {
           >{BIBTEX}</pre>
         </div>
 
-        <div style={{ fontSize: '0.8em', color: '#666' }}>
+        <div style={{ fontSize: '0.8em', color: 'var(--ink-2)' }}>
           To cite the software itself, use the citation metadata in the
           repository&apos;s{' '}
           <a href="https://github.com/skhella/bpmn2dexpi/blob/main/CITATION.cff" target="_blank" rel="noreferrer">CITATION.cff</a>.
         </div>
-
-        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-          <button className="btn" onClick={handleClose}>Close</button>
-        </div>
-      </div>
-    </div>
+    </Dialog>
   );
 }

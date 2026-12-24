@@ -11,6 +11,8 @@
  * the docs cite the standard, not tools.
  */
 
+import { Dialog } from '../ui/Dialog';
+
 interface PidImportDialogProps {
   kind: 'plant' | 'proteus' | 'mixed';
   /** Short factual observation the detection rests on (root element, imported model, object type). */
@@ -26,49 +28,20 @@ export function PidImportDialog({ kind, detail, fileName, onClose }: PidImportDi
   const mixed = kind === 'mixed';
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="pid-import-dialog-title"
-      style={{
-        position: 'fixed',
-        inset: 0,
-        background: 'rgba(0,0,0,0.4)',
-        zIndex: 1000,
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-      }}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+    <Dialog
+      title={mixed ? 'Only the process model was imported' : 'This is a P&ID, not a DEXPI Process file'}
+      titleId="pid-import-dialog-title"
+      onClose={onClose}
+      footer={<button onClick={onClose} className="btn btn-primary" autoFocus>OK</button>}
     >
-      <div
-        style={{
-          background: '#fff',
-          color: '#222',
-          borderRadius: '8px',
-          boxShadow: '0 8px 24px rgba(0,0,0,0.2)',
-          padding: '1.25em',
-          maxWidth: '520px',
-          width: '90%',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '0.85em',
-        }}
-      >
-        <h3 id="pid-import-dialog-title" style={{ margin: 0 }}>
-          {mixed ? 'Only the process model was imported' : 'This is a P&ID, not a DEXPI Process file'}
-        </h3>
-
-        <p style={{ margin: 0, fontSize: '0.9em', lineHeight: 1.5 }}>
+        <p>
           This app models block flow and process flow diagrams (BFD/PFD) and
           exchanges them as DEXPI Process files, which describe process steps,
           streams, ports and materials.
         </p>
 
         {mixed ? (
-          <p style={{ margin: 0, fontSize: '0.9em', lineHeight: 1.5 }}>
+          <p>
             The file you chose{fileName ? <> (<code>{fileName}</code>)</> : null} holds
             both a DEXPI Process model and a P&amp;ID (a DEXPI Plant model). The
             process model is now on the canvas and can be edited. The P&amp;ID part
@@ -76,7 +49,7 @@ export function PidImportDialog({ kind, detail, fileName, onClose }: PidImportDi
             model only — keep the original file if you need the P&amp;ID.
           </p>
         ) : (
-          <p style={{ margin: 0, fontSize: '0.9em', lineHeight: 1.5 }}>
+          <p>
             A P&amp;ID — a DEXPI Plant model, or the older Proteus XML — describes
             equipment, piping and instrumentation at the engineering-detail level,
             which this tool does not draw. The file you chose
@@ -86,16 +59,9 @@ export function PidImportDialog({ kind, detail, fileName, onClose }: PidImportDi
           </p>
         )}
 
-        <div style={{ fontSize: '0.8em', color: '#555' }}>
+        <div style={{ fontSize: '0.8em', color: 'var(--ink-2)' }}>
           Detected from: {detail}.
         </div>
-
-        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-          <button onClick={onClose} className="btn btn-primary" autoFocus>
-            OK
-          </button>
-        </div>
-      </div>
-    </div>
+    </Dialog>
   );
 }
