@@ -1,6 +1,7 @@
 import CommandInterceptor from 'diagram-js/lib/command/CommandInterceptor';
 import { DexpiProcessClassRegistry } from '../../transformer/DexpiProcessClassRegistry';
-import processXmlRaw from '../../../dexpi-schema-files/Process.xml?raw';
+// The newest Process model: it has every class of the older one as well.
+import processXmlRaw from '../../../dexpi-schema-files/2.0.1/Process.xml?raw';
 
 // Build registry once at module load — same approach as DexpiRenderer /
 // DexpiPropertiesPanel. Used to recognize InstrumentationActivity

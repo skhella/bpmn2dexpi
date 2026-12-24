@@ -14,11 +14,18 @@ import { GuidedTour } from './components/GuidedTour';
 import { CiteDialog } from './components/CiteDialog';
 import { BpmnToDexpiTransformer } from './transformer/BpmnToDexpiTransformer';
 import { DexpiProcessClassRegistry } from './transformer/DexpiProcessClassRegistry';
+import {
+  DEFAULT_DEXPI_VERSION,
+  DEXPI_VERSIONS,
+  detectDexpiVersion,
+  dexpiVersionInfo,
+  isDexpiVersion,
+  type DexpiVersion,
+} from './transformer/dexpiVersions';
+import { modelSourceList, modelSources } from './dexpi/modelSources';
 import { generateProfileFromDexpiXml } from './transformer/DexpiProfileGenerator';
 import { DexpiToBpmnTransformer, DexpiImportError } from './transformer/DexpiToBpmnTransformer';
 import { PidImportDialog } from './components/PidImportDialog';
-import processXmlRaw from '../dexpi-schema-files/Process.xml?raw';
-import coreXmlRaw from '../dexpi-schema-files/Core.xml?raw';
 import tepExampleBpmn from '../examples/Tennessee_Eastman_Process.bpmn?raw';
 import { exportToNeo4j } from './utils/neo4jExporter';
 import { diagramFromHash, LINK_PARAM } from './utils/openFromLink';
@@ -42,6 +49,9 @@ const AUTOSAVE_KEY = 'bpmn2dexpi_autosave';
 // First-visit guide: set once the dialog has been dismissed, so it greets
 // each browser a single time (reopenable from the toolbar's Guide button).
 const INTRO_SEEN_KEY = 'bpmn2dexpi_intro_seen';
+// DEXPI version chosen in the export dialog, kept across visits like the
+// diagram itself, because the property dropdowns follow it.
+const DEXPI_VERSION_KEY = 'bpmn2dexpi_dexpi_version';
 
 // localStorage helpers — wrap every access so disabled-storage contexts
 // (Firefox strict-privacy, Safari ITP, sandboxed iframes, storage-quota
@@ -273,12 +283,23 @@ function App() {
     projectName: string;
     projectDescription: string;
     author: string;
-  }>({
-    filename: 'process-model-dexpi.xml',
-    projectName: 'DEXPI Process Model',
-    projectDescription: 'Generated from BPMN.io',
-    author: 'bpmn2dexpi',
+    /** Version to export; also decides what the property dropdowns offer. */
+    dexpiVersion: DexpiVersion;
+  }>(() => {
+    const savedVersion = safeLocalGetItem(DEXPI_VERSION_KEY);
+    return {
+      filename: 'process-model-dexpi.xml',
+      projectName: 'DEXPI Process Model',
+      projectDescription: 'Generated from BPMN.io',
+      author: 'bpmn2dexpi',
+      dexpiVersion: isDexpiVersion(savedVersion) ? savedVersion : DEFAULT_DEXPI_VERSION,
+    };
   });
+  const dexpiVersion = exportOptions.dexpiVersion;
+  const setDexpiVersion = (version: DexpiVersion) => {
+    safeLocalSetItem(DEXPI_VERSION_KEY, version);
+    setExportOptions(prev => ({ ...prev, dexpiVersion: version }));
+  };
 
   // BPMN export filename dialog. BPMN doesn't carry the project / author
   // metadata DEXPI does, so this is a single-field modal — but kept as a
@@ -764,8 +785,8 @@ function App() {
       // last*Validation fields and surface the wrong findings.
       const t = new BpmnToDexpiTransformer();
       await t.transform(xmlForTransform, {
-        processXml: processXmlRaw,
-        coreXml: coreXmlRaw,
+        dexpiVersion,
+        ...modelSources(dexpiVersion),
         profileXmls: loadedProfiles,
         strict: true,
       });
@@ -904,11 +925,12 @@ function App() {
         projectName: exportOptions.projectName,
         projectDescription: exportOptions.projectDescription,
         author: exportOptions.author,
-        processXml: processXmlRaw,
-        // Strict mode needs Core.xml in the registry too so the validator
-        // can walk supertype chains across Process → Core. Always pass it
-        // so flipping the toggle without a re-import works.
-        coreXml: coreXmlRaw,
+        dexpiVersion,
+        // Process.xml and Core.xml of the chosen version. Strict mode needs
+        // Core.xml in the registry too so the validator can walk supertype
+        // chains across Process → Core. Always pass it so flipping the
+        // toggle without a re-import works.
+        ...modelSources(dexpiVersion),
         // Per-session DEXPI Profile extensions; empty array if none loaded.
         // Profile classes are recognized as dexpiType targets in both
         // strict and non-strict mode.
@@ -990,11 +1012,11 @@ function App() {
             a.tier === b.tier ? a.key.localeCompare(b.key) : a.tier.localeCompare(b.tier),
           );
           setStrictWarning({ totalCount: total, groups: groupList });
-          setValidationMessage(`DEXPI XML exported with strict-mode warnings — see dialog.${profileNote}`);
+          setValidationMessage(`${dexpiVersionInfo(dexpiVersion).label} XML exported with strict-mode warnings — see dialog.${profileNote}`);
           console.warn('DEXPI strict-mode fidelity findings (all tiers):');
           for (const g of groupList) console.warn(`  [${g.tier}] ✗ ${g.key} ×${g.count}`);
         } else {
-          setValidationMessage(`DEXPI XML exported successfully!${profileNote}`);
+          setValidationMessage(`${dexpiVersionInfo(dexpiVersion).label} XML exported successfully!${profileNote}`);
         }
       } else {
         // Non-strict mode: surface transformer logger warnings (unmapped types,
@@ -1005,12 +1027,12 @@ function App() {
         const warnings = t.logger.warnings;
         if (warnings.length > 0) {
           setValidationMessage(
-            `DEXPI XML exported with ${warnings.length} transformer warning${warnings.length === 1 ? '' : 's'} — see browser console.${profileNote}`,
+            `${dexpiVersionInfo(dexpiVersion).label} XML exported with ${warnings.length} transformer warning${warnings.length === 1 ? '' : 's'} — see browser console.${profileNote}`,
           );
           console.warn('DEXPI transformer warnings:');
           for (const w of warnings) console.warn(`  • ${w}`);
         } else {
-          setValidationMessage(`DEXPI XML exported successfully!${profileNote}`);
+          setValidationMessage(`${dexpiVersionInfo(dexpiVersion).label} XML exported successfully!${profileNote}`);
         }
       }
     } catch (err) {
@@ -1071,7 +1093,7 @@ function App() {
       const t = new BpmnToDexpiTransformer();
       // coreXml is required so the canonical QualifiedValue emitter can resolve
       // units + enum references from Core.xml; without it units fail closed.
-      const dexpiXml = await t.transform(bpmnXml, { processXml: processXmlRaw, coreXml: coreXmlRaw });
+      const dexpiXml = await t.transform(bpmnXml, { dexpiVersion, ...modelSources(dexpiVersion) });
 
       // Export to Neo4j
       const exportResult = await exportToNeo4j(dexpiXml, config, (current: number, total: number) => {
@@ -1119,8 +1141,7 @@ function App() {
       let mergeWarnings: ReadonlyArray<string> = [];
       try {
         const reg = DexpiProcessClassRegistry.fromXmlSources([
-          { name: 'Process.xml', xml: processXmlRaw },
-          { name: 'Core.xml', xml: coreXmlRaw },
+          ...modelSourceList(dexpiVersion),
           ...loadedProfiles,
           candidate,
         ]);
@@ -1135,15 +1156,19 @@ function App() {
         return;
       }
       setLoadedProfiles(prev => [...prev, candidate]);
+      const writtenFor = detectDexpiVersion(xml);
+      const versionNote = writtenFor && writtenFor !== dexpiVersion
+        ? ` It imports the ${dexpiVersionInfo(writtenFor).label} models, while ${dexpiVersionInfo(dexpiVersion).label} is chosen for the export.`
+        : '';
       if (mergeWarnings.length > 0) {
         // Same-name class redeclarations merge additively but are surfaced
         // here so users notice unintended collisions (e.g. a typo of a
         // standard class name).
         setValidationMessage(
-          `✓ Profile "${file.name}" loaded (per-session) — ${mergeWarnings.length} same-name merge${mergeWarnings.length === 1 ? '' : 's'}: ${mergeWarnings.join('; ')}`
+          `✓ Profile "${file.name}" loaded (per-session) — ${mergeWarnings.length} same-name merge${mergeWarnings.length === 1 ? '' : 's'}: ${mergeWarnings.join('; ')}.${versionNote}`
         );
       } else {
-        setValidationMessage(`✓ Profile "${file.name}" loaded (per-session).`);
+        setValidationMessage(`✓ Profile "${file.name}" loaded (per-session).${versionNote}`);
       }
     }).catch(err => {
       setValidationError(`✗ Profile "${file.name}" read failed: ${err.message}`);
@@ -1194,13 +1219,12 @@ function App() {
       const dexpiXml = await t.transform(xmlForTransform, {
         projectName: 'DEXPI Process Model',
         author: 'bpmn2dexpi',
-        processXml: processXmlRaw,
-        coreXml: coreXmlRaw,
+        dexpiVersion,
+        ...modelSources(dexpiVersion),
         profileXmls: loadedProfiles,
       });
       const reg = DexpiProcessClassRegistry.fromXmlSources([
-        { name: 'Process.xml', xml: processXmlRaw },
-        { name: 'Core.xml', xml: coreXmlRaw },
+        ...modelSourceList(dexpiVersion),
         ...loadedProfiles,
       ]);
       const generated = generateProfileFromDexpiXml(dexpiXml, reg, { bpmnXml: xmlForTransform });
@@ -1286,17 +1310,21 @@ function App() {
         // InstrumentationActivity and the data-object/association
         // reconstruction is silently skipped.
         const importer = new DexpiToBpmnTransformer();
-        const bpmnXml = await importer.transform(dexpiXml, {
-          processXml: processXmlRaw,
-          coreXml: coreXmlRaw,
-        });
+        const fileVersion = detectDexpiVersion(dexpiXml);
+        const bpmnXml = await importer.transform(dexpiXml, modelSources(fileVersion ?? dexpiVersion));
         const preprocessedText = preprocessBpmnXml(bpmnXml);
         await modeler.importXML(preprocessedText);
         refreshAllElementsAfterImport(modeler);
         // Save imported diagram immediately
         const { xml } = await modeler.saveXML({ format: true });
         if (xml) safeLocalSetItem(AUTOSAVE_KEY, xml);
-        setValidationMessage('DEXPI imported successfully!');
+        // The editor continues in the version of the file, so its classes and
+        // properties are the ones the dropdowns offer and the export writes.
+        if (fileVersion) setDexpiVersion(fileVersion);
+        setValidationMessage(
+          ['DEXPI imported successfully!' + (fileVersion ? ` The file is ${dexpiVersionInfo(fileVersion).label}.` : ''),
+            ...importer.lastImportNotices].join(' '),
+        );
         // A P&ID beside the process model: say so in a dialog, since a toast
         // line is easy to miss and the P&ID part is not carried into exports.
         if (importer.lastImportCompanion) {
@@ -1768,6 +1796,8 @@ function App() {
                 initialTab={materialLibraryTab}
                 onSelectItem={setSelectedMaterialItem}
                 selectedItemId={selectedMaterialItem?.data.uid}
+                loadedProfiles={loadedProfiles}
+                dexpiVersion={dexpiVersion}
               />
             </div>
           </>
@@ -1779,13 +1809,15 @@ function App() {
               item={selectedMaterialItem} 
               modeler={modeler}
               onClose={() => setSelectedMaterialItem(null)}
+              loadedProfiles={loadedProfiles}
+              dexpiVersion={dexpiVersion}
             />
           ) : selectedElement && (selectedElement.type === 'bpmn:DataObjectReference' || selectedElement.type === 'bpmn:DataObject') ? (
-            <DataObjectPropertiesPanel element={selectedElement} modeler={modeler} />
+            <DataObjectPropertiesPanel element={selectedElement} modeler={modeler} loadedProfiles={loadedProfiles} dexpiVersion={dexpiVersion} />
           ) : selectedElement && selectedElement.type !== 'bpmn:SequenceFlow' && selectedElement.type !== 'bpmn:Association' && selectedElement.type !== 'bpmn:DataOutputAssociation' && selectedElement.type !== 'bpmn:DataInputAssociation' ? (
-            <DexpiPropertiesPanel element={selectedElement} modeler={modeler} loadedProfiles={loadedProfiles} />
+            <DexpiPropertiesPanel element={selectedElement} modeler={modeler} loadedProfiles={loadedProfiles} dexpiVersion={dexpiVersion} />
           ) : selectedElement && (selectedElement.type === 'bpmn:SequenceFlow' || selectedElement.type === 'bpmn:Association' || selectedElement.type === 'bpmn:DataOutputAssociation' || selectedElement.type === 'bpmn:DataInputAssociation') ? (
-            <StreamPropertiesPanel element={selectedElement} modeler={modeler} loadedProfiles={loadedProfiles} />
+            <StreamPropertiesPanel element={selectedElement} modeler={modeler} loadedProfiles={loadedProfiles} dexpiVersion={dexpiVersion} />
           ) : (
             <div className="no-selection">
               <p>Select an element to view properties</p>
@@ -2217,6 +2249,19 @@ function App() {
               These values are embedded in the exported DEXPI Model (project
               name, description, author) and used as the download filename.
               Defaults match the previous hardcoded export.
+            </div>
+
+            <div className="form-group">
+              <label htmlFor="export-dexpi-version">DEXPI version:</label>
+              <select
+                id="export-dexpi-version"
+                value={dexpiVersion}
+                onChange={(e) => setDexpiVersion(e.target.value as DexpiVersion)}
+              >
+                {DEXPI_VERSIONS.map(v => (
+                  <option key={v.id} value={v.id}>{v.label}</option>
+                ))}
+              </select>
             </div>
 
             <div className="form-group">

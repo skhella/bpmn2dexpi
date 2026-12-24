@@ -4,6 +4,7 @@
  */
 
 import type { DexpiPort } from '../dexpi/moddle';
+import type { DexpiVersion } from './dexpiVersions';
 
 // ── Process step (ProcessStep / Source / Sink / InstrumentationActivity) ─────
 
@@ -307,6 +308,14 @@ export interface DexpiModelOutput {
 // ── Transformer options ───────────────────────────────────────────────────────
 
 export interface TransformOptions {
+  /**
+   * DEXPI version the document is written for: '2.0' (default) or '2.0.1'.
+   * Selects the published models the document imports and is checked against,
+   * and with them every class, property and enumeration name that is written.
+   * When processXml / coreXml are given they have to be the files of the same
+   * version; without this option the version is taken from processXml.
+   */
+  dexpiVersion?: DexpiVersion;
   projectName?: string;
   projectDescription?: string;
   author?: string;

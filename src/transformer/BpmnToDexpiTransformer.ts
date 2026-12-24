@@ -7,6 +7,8 @@ import type {
   InternalMaterialComponent,
   InternalMaterialState,
   InternalMaterialStateType,
+  CompositionData,
+  FlowData,
   StreamAttribute,
   TransformOptions,
   StepTypingResult,
@@ -24,6 +26,15 @@ import { validateEmittedDexpiReferences } from './DexpiReferenceValidator';
 import { validateEmittedDexpiCardinality } from './DexpiCardinalityValidator';
 import { validateEmittedDexpiClassExistence } from './DexpiClassExistenceValidator';
 import { generateProfileFromDexpiXml, type GenerateProfileResult } from './DexpiProfileGenerator';
+import {
+  DEFAULT_DEXPI_VERSION,
+  adaptBpmnDocument,
+  detectDexpiVersion,
+  dexpiVersionInfo,
+  unitEnumInModel,
+  withAddedClasses,
+  type DexpiVersion,
+} from './dexpiVersions';
 // Authoritative source of the OriginatingSystem* metadata for the
 // EngineeringModel root. Pulling from package.json keeps "Originating system
 // name = bpmn2dexpi", vendor = author, version = the npm version always in
@@ -31,6 +42,15 @@ import { generateProfileFromDexpiXml, type GenerateProfileResult } from './Dexpi
 import pkg from '../../package.json';
 
 export type { TransformOptions } from './types';
+export {
+  DEFAULT_DEXPI_VERSION,
+  DEXPI_VERSIONS,
+  detectDexpiVersion,
+  dexpiVersionInfo,
+  isDexpiVersion,
+  publishedModelVersion,
+  type DexpiVersion,
+} from './dexpiVersions';
 export { validateDexpiOutput } from './DexpiOutputValidator';
 export { validateEmittedDexpiXml as validateDexpiPropertyNames } from './DexpiPropertyNameValidator';
 export { failuresToValidationResult, formatFailures } from './DexpiPropertyNameValidator';
@@ -76,6 +96,9 @@ export class BpmnToDexpiTransformer {
    * pointing at the connection that uses the port. Built once per transform.
    */
   private portConnectorMap: Map<string, string> = new Map();
+
+  /** DEXPI version of the current transform() call. */
+  private version: DexpiVersion = DEFAULT_DEXPI_VERSION;
 
   /** Warnings and errors collected during the last call to transform(). */
   readonly logger = new TransformerLogger();
@@ -150,6 +173,8 @@ export class BpmnToDexpiTransformer {
     this.lastCardinalityValidation = undefined;
     this.lastClassExistenceValidation = undefined;
 
+    this.version = this.resolveVersion(options);
+
     // Load the DEXPI class registry. The registry is now needed in EVERY mode,
     // not just strict mode: the canonical QualifiedValue emitter resolves units
     // and enum references (Provenance / Range / Scope / NominalDirection plus
@@ -178,6 +203,7 @@ export class BpmnToDexpiTransformer {
     } else {
       this.registry = await DexpiProcessClassRegistry.loadDefault({
         extensions: options.profileXmls,
+        version: this.version,
       });
     }
     // Surface every same-name additive merge the registry recorded as a
@@ -188,6 +214,15 @@ export class BpmnToDexpiTransformer {
     // every-transform downstream surface.
     for (const w of this.registry.mergeWarnings) {
       this.logger.warn(`Profile merge: ${w}`);
+    }
+    for (const profile of options.profileXmls ?? []) {
+      const written = detectDexpiVersion(profile.xml);
+      if (written && written !== this.version) {
+        this.logger.warn(
+          `Profile "${profile.name}" imports the ${dexpiVersionInfo(written).label} models, but the ` +
+          `export is ${dexpiVersionInfo(this.version).label}. Its declarations are applied as they are.`,
+        );
+      }
     }
     if (this.registry.size === 0) {
       this.logger.warn(
@@ -208,7 +243,15 @@ export class BpmnToDexpiTransformer {
     // Parse BPMN XML
     const bpmnModel = this.parseBpmn(bpmnXml);
     this.doc = bpmnModel;
-    
+
+    // Bring the annotations to the vocabulary of the chosen version. What the
+    // models and loaded profiles declare stays the yardstick for the generated
+    // profile and the strict checks below.
+    const vocabulary = this.registry;
+    const adapted = adaptBpmnDocument(bpmnModel, vocabulary);
+    for (const w of adapted.warnings) this.logger.warn(w);
+    this.registry = withAddedClasses(vocabulary, adapted.addedClasses);
+
     // Extract DEXPI elements
     this.extractElements(bpmnModel);
     
@@ -226,7 +269,7 @@ export class BpmnToDexpiTransformer {
     // the second pass differs from the first only by that line. With zero
     // declarations the document stays as it is: nothing to import.
     if (options.generateProfile && this.registry.size > 0) {
-      const generated = generateProfileFromDexpiXml(xml, this.registry, { bpmnXml });
+      const generated = generateProfileFromDexpiXml(xml, vocabulary, { bpmnXml });
       this.lastGeneratedProfile = generated;
       for (const w of generated.warnings) this.logger.warn(`Profile generation: ${w}`);
       if (generated.declarations > 0) {
@@ -261,8 +304,8 @@ export class BpmnToDexpiTransformer {
       const generated = this.lastGeneratedProfile;
       const coveredByProfile = generated !== undefined && generated.declarations > 0;
       const strictRegistry = coveredByProfile
-        ? this.registry.cloneAndMergeXml(options.generateProfile?.source ?? 'generated-profile.xml', generated.xml)
-        : this.registry;
+        ? vocabulary.cloneAndMergeXml(options.generateProfile?.source ?? 'generated-profile.xml', generated.xml)
+        : vocabulary;
       this.lastStrictVocabulary = {
         generatedProfileDeclarations: coveredByProfile ? generated.declarations : 0,
         generatedProfileClasses: coveredByProfile ? generated.classCount : 0,
@@ -328,6 +371,28 @@ export class BpmnToDexpiTransformer {
     }
 
     return xml;
+  }
+
+  /**
+   * The version to export: the requested one, else the one of the supplied
+   * model files, else the default. A model file of another version than the
+   * requested one is an error, because the document would import one version
+   * and use the names of the other.
+   */
+  private resolveVersion(options: TransformOptions): DexpiVersion {
+    let version = options.dexpiVersion;
+    for (const xml of [options.processXml, options.coreXml]) {
+      const supplied = xml ? detectDexpiVersion(xml) : null;
+      if (!supplied) continue;
+      if (version && supplied !== version) {
+        throw new Error(
+          `The supplied DEXPI model files are ${dexpiVersionInfo(supplied).label}, but the export ` +
+          `asks for ${dexpiVersionInfo(version).label}.`,
+        );
+      }
+      version = supplied;
+    }
+    return dexpiVersionInfo(version ?? DEFAULT_DEXPI_VERSION).id;
   }
 
   private parseBpmn(xml: string): Document {
@@ -449,8 +514,8 @@ export class BpmnToDexpiTransformer {
   // Valid DEXPI 2.0 ProcessStep types (from Process.xml schema - ConcreteClass definitions)
   /**
    * DEXPI Process class registry — loaded from dexpi-schema-files/Process.xml.
-   * Replaces the previous hardcoded class list. To update when DEXPI releases
-   * a new version: replace Process.xml, no code changes needed.
+   * Replaces the previous hardcoded class list. Which files are loaded
+   * follows the chosen version (see dexpiVersions.ts).
    */
   private registry: DexpiProcessClassRegistry = DexpiProcessClassRegistry.empty();
 
@@ -2031,8 +2096,9 @@ export class BpmnToDexpiTransformer {
       }
     }
 
-    // Add MaterialStateTypes collection if there are any
-    if (this.materialStateTypes.size > 0) {
+    // Add MaterialStateTypes collection if there are any (DEXPI 2.0 only; from
+    // 2.0.1 on each MaterialState contains its own state type).
+    if (this.materialStateTypes.size > 0 && !this.isComposed('MaterialState', 'State')) {
       if (!processModelObject.Components) {
         processModelObject.Components = [];
       }
@@ -2095,8 +2161,11 @@ export class BpmnToDexpiTransformer {
     // Add Compositions collection (one per MaterialStateType that carries
     // composition data). Per Process.xml, ProcessModel.Compositions is the
     // CompositionProperty container; MaterialStateType.Composition is the
-    // ReferenceProperty that points back into this collection.
-    const compositionObjects = this.buildCompositions();
+    // ReferenceProperty that points back into this collection. From 2.0.1 on
+    // the state type contains its Composition and there is no collection.
+    const compositionObjects = this.isComposed('MaterialStateType', 'Composition')
+      ? []
+      : this.buildCompositions();
     if (compositionObjects.length > 0) {
       if (!processModelObject.Components) {
         processModelObject.Components = [];
@@ -2132,13 +2201,14 @@ export class BpmnToDexpiTransformer {
       }
     }
 
-    // Build the full Model structure following DEXPI 2.0.0 specification.
+    // Build the full Model structure.
     // Model/@name and Model/@uri are XSD-required. `name` must match
     // [A-Za-z_][A-Za-z_0-9]* (the DEXPI XSD `name` simple type); `uri` is
     // xsd:anyURI, so a URN is valid and avoids implying the model is
     // publishable. Both values flow from TransformOptions when provided.
     const modelName = this.sanitizeId(options.projectName || 'process_model');
     const modelUri = options.modelUri || `urn:bpmn2dexpi:model:${modelName}`;
+    const versionInfo = dexpiVersionInfo(this.version);
     const model: Record<string, unknown> = {
       'Model': {
         '$': {
@@ -2149,13 +2219,13 @@ export class BpmnToDexpiTransformer {
           {
             '$': {
               'prefix': 'Core',
-              'source': 'https://data.dexpi.org/models/2.0.0/Core.xml'
+              'source': versionInfo.coreSource
             }
           },
           {
             '$': {
               'prefix': 'Process',
-              'source': 'https://data.dexpi.org/models/2.0.0/Process.xml'
+              'source': versionInfo.processSource
             }
           },
           // Profiles the document was written against. Declared after the
@@ -2558,10 +2628,9 @@ export class BpmnToDexpiTransformer {
             for (const attr of port.attributes) {
               if (!attr.name || !attr.value) continue;
               if (resolvePortAttrKind(attr) === 'data') {
-                (portObject.Data as Record<string, unknown>[]).push({
-                  '$': { 'property': attr.name },
-                  'String': attr.value,
-                });
+                (portObject.Data as Record<string, unknown>[]).push(
+                  this.buildAttributeData(port.portType, attr.name, attr.value),
+                );
                 continue;
               }
               if (!portObject.Components) portObject.Components = [];
@@ -2725,10 +2794,9 @@ export class BpmnToDexpiTransformer {
               this.buildQualifiedValueComponentsCarrier(attr, step.type),
             );
           } else {
-            (dexpiStep.Data as Record<string, unknown>[]).push({
-              '$': { 'property': attr.name },
-              'String': attr.value,
-            });
+            (dexpiStep.Data as Record<string, unknown>[]).push(
+              this.buildAttributeData(step.type, attr.name, attr.value),
+            );
           }
         });
       }
@@ -2995,10 +3063,9 @@ export class BpmnToDexpiTransformer {
               this.buildQualifiedValueComponentsCarrier(attr, streamClass),
             );
           } else {
-            (dexpiStream.Data as Record<string, unknown>[]).push({
-              '$': { 'property': attr.name },
-              'String': attr.value,
-            });
+            (dexpiStream.Data as Record<string, unknown>[]).push(
+              this.buildAttributeData(streamClass, attr.name, attr.value),
+            );
           }
         });
       }
@@ -3368,6 +3435,7 @@ export class BpmnToDexpiTransformer {
 
   private buildMaterialStates(): Record<string, unknown>[] {
     const states: Record<string, unknown>[] = [];
+    const writtenStateTypes = new Set<string>();
 
     this.materialStates.forEach((state) => {
       const dexpiState: Record<string, unknown> = {
@@ -3407,8 +3475,23 @@ export class BpmnToDexpiTransformer {
         );
       }
 
-      // Add State reference to MaterialStateType
-      if (state.stateTypeRef) {
+      // MaterialState.State is a reference in DEXPI 2.0 and a composition from
+      // 2.0.1 on, where every state contains its own state type. A state type
+      // that several states share is written once per state; the first keeps
+      // the authored id.
+      if (state.stateTypeRef && this.isComposed('MaterialState', 'State')) {
+        const stateType = this.materialStateTypes.get(state.stateTypeRef);
+        if (stateType) {
+          const stateTypeId = writtenStateTypes.has(stateType.uid)
+            ? this.sanitizeId(`${state.uid}_${stateType.uid}`)
+            : this.sanitizeId(stateType.uid);
+          writtenStateTypes.add(stateType.uid);
+          dexpiState.Components = [{
+            '$': { 'property': 'State' },
+            'Object': [this.buildMaterialStateType(stateType, stateTypeId)],
+          }];
+        }
+      } else if (state.stateTypeRef) {
         if (!dexpiState.References) {
           dexpiState.References = [];
         }
@@ -3427,107 +3510,126 @@ export class BpmnToDexpiTransformer {
   }
 
   private buildMaterialStateTypes(): Record<string, unknown>[] {
-    const stateTypes: Record<string, unknown>[] = [];
+    return Array.from(this.materialStateTypes.values(), stateType =>
+      this.buildMaterialStateType(stateType, this.sanitizeId(stateType.uid)));
+  }
 
-    this.materialStateTypes.forEach((stateType) => {
-      const dexpiStateType: Record<string, unknown> = {
+  private buildMaterialStateType(
+    stateType: InternalMaterialStateType,
+    id: string,
+  ): Record<string, unknown> {
+    const dexpiStateType: Record<string, unknown> = {
+      '$': {
+        'id': id,
+        'type': 'Process/Process.MaterialStateType'
+      },
+      'Data': [
+        {
+          '$': {
+            'property': 'Identifier'
+          },
+          'String': stateType.identifier
+        }
+      ]
+    };
+
+    // Add Label if present
+    if (stateType.label) {
+      (dexpiStateType.Data as Record<string, unknown>[]).push({
         '$': {
-          'id': this.sanitizeId(stateType.uid),
-          'type': 'Process/Process.MaterialStateType'
+          'property': 'Label'
         },
-        'Data': [
-          {
-            '$': {
-              'property': 'Identifier'
-            },
-            'String': stateType.identifier
-          }
-        ]
-      };
+        'String': stateType.label
+      });
+    }
 
-      // Add Label if present
-      if (stateType.label) {
-        (dexpiStateType.Data as Record<string, unknown>[]).push({
-          '$': {
-            'property': 'Label'
-          },
-          'String': stateType.label
+    // Add Description if present
+    if (stateType.description) {
+      (dexpiStateType.Data as Record<string, unknown>[]).push(
+        this.buildTextData('MaterialStateType', 'Description', stateType.description),
+      );
+    }
+
+    // (No MaterialTemplateReference here — Process.xml declares that
+    // ReferenceProperty on Stream and MaterialPort, not on MaterialStateType.
+    // The canonical Stream-side emit lives in buildStreams above.)
+
+    // Scalar QualifiedValue properties on MaterialStateType. Generic
+    // emit: each entry round-trips one <dexpi:components property="X">
+    // <dexpi:object type="Core/QualifiedValue"> child authored on the
+    // BPMN side, regardless of whether the property name is declared in
+    // Process.xml (canonical: MassFlow, VolumeFlow, ...) or a project
+    // extension (e.g. MoleFlow). The strict-mode validator surfaces
+    // non-canonical names; the Profile generator declares them as
+    // CompositionProperty extensions on MaterialStateType.
+    if (stateType.flow?.scalars && stateType.flow.scalars.length > 0) {
+      if (!dexpiStateType.Components) {
+        dexpiStateType.Components = [];
+      }
+      for (const s of stateType.flow.scalars) {
+        // Scalars the model declares on Composition are emitted there
+        // instead — but only when this state type actually has a
+        // Composition object to carry them; with no composition present
+        // there is nowhere canonical to put them, so they stay here and
+        // the strict validator reports them as it did before.
+        if (
+          this.flowScalarOwner(s.property) === 'Composition' &&
+          stateType.flow?.composition
+        ) {
+          continue;
+        }
+        (dexpiStateType.Components as Record<string, unknown>[]).push({
+          '$': { 'property': s.property },
+          'Object': [{
+            '$': { 'type': 'Core/QualifiedValue' },
+            'Data': this.buildQualifiedValueData({
+              className: 'MaterialStateType',
+              property: s.property,
+              value: s.value,
+              unit: s.unit,
+              unitEnum: s.unitEnum,
+            }),
+          }],
         });
       }
+    }
 
-      // Add Description if present
-      if (stateType.description) {
-        (dexpiStateType.Data as Record<string, unknown>[]).push(
-          this.buildTextData('MaterialStateType', 'Description', stateType.description),
-        );
+    // MaterialStateType.Composition is a reference in DEXPI 2.0: emit the
+    // reference here; the referenced Composition Object is materialised
+    // under ProcessModel.Compositions (CompositionProperty container) with a
+    // deterministic id derived from the state type's uid. From 2.0.1 on it
+    // is a composition and the object goes here.
+    if (stateType.flow?.composition && this.isComposed('MaterialStateType', 'Composition')) {
+      if (!dexpiStateType.Components) {
+        dexpiStateType.Components = [];
       }
-
-      // (No MaterialTemplateReference here — Process.xml declares that
-      // ReferenceProperty on Stream and MaterialPort, not on MaterialStateType.
-      // The canonical Stream-side emit lives in buildStreams above.)
-
-      // Scalar QualifiedValue properties on MaterialStateType. Generic
-      // emit: each entry round-trips one <dexpi:components property="X">
-      // <dexpi:object type="Core/QualifiedValue"> child authored on the
-      // BPMN side, regardless of whether the property name is declared in
-      // Process.xml (canonical: MassFlow, VolumeFlow, ...) or a project
-      // extension (e.g. MoleFlow). The strict-mode validator surfaces
-      // non-canonical names; the Profile generator declares them as
-      // CompositionProperty extensions on MaterialStateType.
-      if (stateType.flow?.scalars && stateType.flow.scalars.length > 0) {
-        if (!dexpiStateType.Components) {
-          dexpiStateType.Components = [];
-        }
-        for (const s of stateType.flow.scalars) {
-          // Scalars the model declares on Composition are emitted there
-          // instead — but only when this state type actually has a
-          // Composition object to carry them; with no composition present
-          // there is nowhere canonical to put them, so they stay here and
-          // the strict validator reports them as it did before.
-          if (
-            this.flowScalarOwner(s.property) === 'Composition' &&
-            stateType.flow?.composition
-          ) {
-            continue;
-          }
-          (dexpiStateType.Components as Record<string, unknown>[]).push({
-            '$': { 'property': s.property },
-            'Object': [{
-              '$': { 'type': 'Core/QualifiedValue' },
-              'Data': this.buildQualifiedValueData({
-                className: 'MaterialStateType',
-                property: s.property,
-                value: s.value,
-                unit: s.unit,
-                unitEnum: s.unitEnum,
-              }),
-            }],
-          });
-        }
+      (dexpiStateType.Components as Record<string, unknown>[]).push({
+        '$': { 'property': 'Composition' },
+        'Object': [this.buildComposition(stateType.flow, stateType.flow.composition, `${id}_Composition`)],
+      });
+    } else if (stateType.flow?.composition) {
+      if (!dexpiStateType.References) {
+        dexpiStateType.References = [];
       }
+      const compositionId = this.sanitizeId(`${stateType.uid}_Composition`);
+      (dexpiStateType.References as Record<string, unknown>[]).push({
+        '$': {
+          'property': 'Composition',
+          'objects': `#${compositionId}`,
+        },
+      });
+    }
 
-      // MaterialStateType.Composition is a ReferenceProperty per Process.xml
-      // (target: /Process.Composition). Emit the reference here; the
-      // referenced Composition Object is materialised under
-      // ProcessModel.Compositions (CompositionProperty container) with a
-      // deterministic id derived from the state type's uid.
-      if (stateType.flow?.composition) {
-        if (!dexpiStateType.References) {
-          dexpiStateType.References = [];
-        }
-        const compositionId = this.sanitizeId(`${stateType.uid}_Composition`);
-        (dexpiStateType.References as Record<string, unknown>[]).push({
-          '$': {
-            'property': 'Composition',
-            'objects': `#${compositionId}`,
-          },
-        });
-      }
+    return dexpiStateType;
+  }
 
-      stateTypes.push(dexpiStateType);
-    });
-
-    return stateTypes;
+  /**
+   * Whether the loaded model declares a property as a composition, so that the
+   * object is written in place. Without a model the version decides.
+   */
+  private isComposed(className: 'MaterialState' | 'MaterialStateType', property: string): boolean {
+    const declared = this.registry.getProperties(className).find(p => p.name === property);
+    return declared ? declared.kind === 'composition' : this.version !== '2.0';
   }
 
   /**
@@ -3579,89 +3681,110 @@ export class BpmnToDexpiTransformer {
   }
 
   private buildCompositions(): Record<string, unknown>[] {
-    const out: Record<string, unknown>[] = [];
-    this.materialStateTypes.forEach((stateType) => {
-      if (!stateType.flow?.composition) return;
-      const compositionId = this.sanitizeId(`${stateType.uid}_Composition`);
-      const compositionData: Record<string, unknown>[] = [];
-      if (stateType.flow.composition.display) {
-        compositionData.push({
-          '$': { 'property': 'Display' },
-          'String': stateType.flow.composition.display,
-        });
-      }
-      const compositionObj: Record<string, unknown> = {
-        '$': {
-          'id': compositionId,
-          'type': 'Process/Process.Composition',
-        },
-      };
-      if (compositionData.length > 0) {
-        compositionObj.Data = compositionData;
-      }
+    return Array.from(this.materialStateTypes.values()).flatMap(({ uid, flow }) =>
+      flow?.composition
+        ? [this.buildComposition(flow, flow.composition, this.sanitizeId(`${uid}_Composition`))]
+        : []);
+  }
 
-      // Per-component fraction vector. The carrier property name is resolved
-      // from the loaded schema (Composition declares MoleFractiona — sic —
-      // and MassFractions today; when the accepted DEXPI correction renames
-      // the Mole spelling, the emit follows Process.xml automatically).
-      const fractions = stateType.flow.composition.fractions ?? [];
-      if (fractions.length > 0) {
-        const basisLabel = (stateType.flow.composition.basis || 'Mole').toLowerCase();
-        const carrierProperty = this.registry.compositionFractionProperty(
-          basisLabel === 'mass' ? 'Mass' : 'Mole',
-        );
-        // Canonical PhysicalQuantityVector via the shared emitter: the vector's
-        // Values + Unit nest in an <AggregatedDataValue
-        // type="…PhysicalQuantityVector">, with the unit resolved from the
-        // schema (Composition.<carrier> binds to PercentageUnit) against the
-        // authored token — no hardcoded 'Fraction'. The QualifiedValue's scalar
-        // Value holds the vector; DisplayText is <Undefined/>.
-        const fractionsComponents = {
-          '$': { 'property': carrierProperty },
+  private buildComposition(
+    flow: FlowData,
+    composition: CompositionData,
+    compositionId: string,
+  ): Record<string, unknown> {
+    const compositionData: Record<string, unknown>[] = [];
+    if (composition.display) {
+      compositionData.push(this.buildAttributeData('Composition', 'Display', composition.display));
+    }
+    const compositionObj: Record<string, unknown> = {
+      '$': {
+        'id': compositionId,
+        'type': 'Process/Process.Composition',
+      },
+    };
+    if (compositionData.length > 0) {
+      compositionObj.Data = compositionData;
+    }
+
+    // Per-component fraction vector. The carrier property name is resolved
+    // from the loaded schema (Composition declares MoleFractiona — sic —
+    // and MassFractions today; when the accepted DEXPI correction renames
+    // the Mole spelling, the emit follows Process.xml automatically).
+    const fractions = composition.fractions ?? [];
+    if (fractions.length > 0) {
+      const basisLabel = (composition.basis || 'Mole').toLowerCase();
+      const carrierProperty = this.registry.compositionFractionProperty(
+        basisLabel === 'mass' ? 'Mass' : 'Mole',
+      );
+      // Canonical PhysicalQuantityVector via the shared emitter: the vector's
+      // Values + Unit nest in an <AggregatedDataValue
+      // type="…PhysicalQuantityVector">, with the unit resolved from the
+      // schema (Composition.<carrier> binds to PercentageUnit) against the
+      // authored token — no hardcoded 'Fraction'. The QualifiedValue's scalar
+      // Value holds the vector; DisplayText is <Undefined/>.
+      const fractionsComponents = {
+        '$': { 'property': carrierProperty },
+        'Object': [{
+          '$': { 'type': 'Core/QualifiedValue' },
+          'Data': this.buildQualifiedValueData({
+            className: 'Composition',
+            property: carrierProperty,
+            values: fractions.map(f => f.value),
+            unit: composition.unit,
+          }),
+        }],
+      };
+      compositionObj.Components = [fractionsComponents];
+    }
+
+    // Flow scalars the model declares on Composition rather than on
+    // MaterialStateType (MoleFlow, and MassFlow when expressed per
+    // composition basis). Authored once on the BPMN side; routed here so
+    // they land on the class that actually declares them.
+    const compositionScalars = (flow.scalars ?? []).filter(
+      sc => this.flowScalarOwner(sc.property) === 'Composition',
+    );
+    if (compositionScalars.length > 0) {
+      if (!Array.isArray(compositionObj.Components)) {
+        compositionObj.Components = [];
+      }
+      for (const sc of compositionScalars) {
+        (compositionObj.Components as Record<string, unknown>[]).push({
+          '$': { 'property': sc.property },
           'Object': [{
             '$': { 'type': 'Core/QualifiedValue' },
             'Data': this.buildQualifiedValueData({
               className: 'Composition',
-              property: carrierProperty,
-              values: fractions.map(f => f.value),
-              unit: stateType.flow.composition.unit,
+              property: sc.property,
+              value: sc.value,
+              unit: sc.unit,
+              unitEnum: sc.unitEnum,
             }),
           }],
+        });
+      }
+    }
+
+    return compositionObj;
+  }
+
+  /**
+   * `<Data>` for an authored plain value. DEXPI writes a value of an
+   * enumeration as a DataReference to the literal; the 2.0.1 export does so
+   * whenever the property is typed by an enumeration and the value is one of
+   * its literals. The 2.0 export keeps the plain string it has always written.
+   */
+  private buildAttributeData(className: string, property: string, value: string): Record<string, unknown> {
+    if (this.version !== '2.0') {
+      const enumPath = this.registry.getEnumReferencePathForProperty(className, property);
+      if (enumPath && this.registry.getQualifiedEnumLiterals(enumPath)?.includes(value)) {
+        return {
+          '$': { 'property': property },
+          'DataReference': { '$': { 'data': `${enumPath}.${value}` } },
         };
-        compositionObj.Components = [fractionsComponents];
       }
-
-      // Flow scalars the model declares on Composition rather than on
-      // MaterialStateType (MoleFlow, and MassFlow when expressed per
-      // composition basis). Authored once on the BPMN side; routed here so
-      // they land on the class that actually declares them.
-      const compositionScalars = (stateType.flow.scalars ?? []).filter(
-        sc => this.flowScalarOwner(sc.property) === 'Composition',
-      );
-      if (compositionScalars.length > 0) {
-        if (!Array.isArray(compositionObj.Components)) {
-          compositionObj.Components = [];
-        }
-        for (const sc of compositionScalars) {
-          (compositionObj.Components as Record<string, unknown>[]).push({
-            '$': { 'property': sc.property },
-            'Object': [{
-              '$': { 'type': 'Core/QualifiedValue' },
-              'Data': this.buildQualifiedValueData({
-                className: 'Composition',
-                property: sc.property,
-                value: sc.value,
-                unit: sc.unit,
-                unitEnum: sc.unitEnum,
-              }),
-            }],
-          });
-        }
-      }
-
-      out.push(compositionObj);
-    });
-    return out;
+    }
+    return { '$': { 'property': property }, 'String': value };
   }
 
   private findPortForConnection(
@@ -4036,7 +4159,7 @@ export class BpmnToDexpiTransformer {
           // No schema binding, but the author stated the quantity. Emit onto that
           // (Core) enum so D9 flags the missing literal and the extension adds it.
           const enumPath = this.registry.unitEnumPath(opts.unitEnum)
-            ?? `Core/PhysicalQuantities.${opts.unitEnum}`;
+            ?? `Core/PhysicalQuantities.${unitEnumInModel(opts.unitEnum, this.registry)}`;
           unitRef = `${enumPath}.${opts.unit}`;
         }
         // else: no binding AND no authored quantity -> the unit cannot be placed

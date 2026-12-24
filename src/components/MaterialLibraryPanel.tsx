@@ -10,9 +10,9 @@
 import React from 'react';
 import { createPortal } from 'react-dom';
 import type { MaterialTemplate, MaterialComponent, MaterialState } from '../dexpi/moddle/materials';
-import { DexpiProcessClassRegistry } from '../transformer/DexpiProcessClassRegistry';
-import processXmlRaw from '../../dexpi-schema-files/Process.xml?raw';
-import coreXmlRaw from '../../dexpi-schema-files/Core.xml?raw';
+import type { DexpiProcessClassRegistry } from '../transformer/DexpiProcessClassRegistry';
+import type { DexpiVersion } from '../transformer/dexpiVersions';
+import { modelRegistry } from '../dexpi/modelSources';
 import {
   buildCanonicalScalarValue,
   readCanonicalScalar,
@@ -39,36 +39,35 @@ import {
 import { parseDecimal } from '../transformer/parseDecimal';
 import { QuantityPicker } from './QuantityPicker';
 
-// Registry built once per module — used by ComponentEditor to enumerate
-// concrete subclasses of MaterialComponent for the Type dropdown so new
-// Process.xml subclasses surface automatically.
-const MATERIAL_REGISTRY: DexpiProcessClassRegistry | null = (() => {
-  try {
-    return DexpiProcessClassRegistry.fromXmlSources([
-      { name: 'Process.xml', xml: processXmlRaw },
-      { name: 'Core.xml', xml: coreXmlRaw },
-    ]);
-  } catch {
-    return null;
-  }
-})();
-const MATERIAL_COMPONENT_SUBCLASSES = MATERIAL_REGISTRY
-  ? MATERIAL_REGISTRY.concreteClasses().filter(c => MATERIAL_REGISTRY.hasAncestor(c, 'MaterialComponent'))
-  : ['PureMaterialComponent', 'CustomMaterialComponent'];
+/** Concrete subclasses of MaterialComponent for the Type dropdown. */
+const materialComponentClasses = (registry: DexpiProcessClassRegistry): string[] =>
+  registry.size > 0
+    ? registry.concreteClasses().filter(c => registry.hasAncestor(c, 'MaterialComponent'))
+    : ['PureMaterialComponent', 'CustomMaterialComponent'];
 
 interface MaterialLibraryPanelProps {
   modeler: any;
   initialTab?: 'templates' | 'components' | 'states';
   onSelectItem?: (item: { type: 'template' | 'component' | 'state', data: any }) => void;
   selectedItemId?: string;
+  /** DEXPI Profiles loaded in the current session; their declarations join the dropdowns. */
+  loadedProfiles?: { name: string; xml: string }[];
+  /** DEXPI version whose models fill the dropdowns (default 2.0). */
+  dexpiVersion?: DexpiVersion;
 }
 
 export const MaterialLibraryPanel: React.FC<MaterialLibraryPanelProps> = ({ 
   modeler, 
   initialTab = 'templates',
   onSelectItem,
-  selectedItemId
+  selectedItemId,
+  loadedProfiles,
+  dexpiVersion,
 }) => {
+  const registry = React.useMemo(
+    () => modelRegistry(dexpiVersion, loadedProfiles),
+    [dexpiVersion, loadedProfiles],
+  );
   const [templates, setTemplates] = React.useState<MaterialTemplate[]>([]);
   const [components, setComponents] = React.useState<MaterialComponent[]>([]);
   const [states, setStates] = React.useState<MaterialState[]>([]);
@@ -990,7 +989,7 @@ export const MaterialLibraryPanel: React.FC<MaterialLibraryPanelProps> = ({
             // first save through the editor — no guessing.
             const innerTypeRef = p.recordsType
               || (() => {
-                const cn = MATERIAL_REGISTRY?.getCompositionInnerClassName(component.type, p.name);
+                const cn = registry.getCompositionInnerClassName(component.type, p.name);
                 return cn ? `Core/${cn}` : 'Core/Unknown';
               })();
             componentsChildren.push(
@@ -1188,6 +1187,7 @@ export const MaterialLibraryPanel: React.FC<MaterialLibraryPanelProps> = ({
 
       {editingComponent && (
         <ComponentEditor
+          registry={registry}
           component={editingComponent}
           onSave={saveComponent}
           onCancel={() => setEditingComponent(null)}
@@ -1196,6 +1196,7 @@ export const MaterialLibraryPanel: React.FC<MaterialLibraryPanelProps> = ({
 
       {editingState && (
         <StateEditor
+          registry={registry}
           state={editingState}
           components={components}
           onSave={saveState}
@@ -1263,9 +1264,10 @@ const TemplateEditor: React.FC<{
 // Component Editor Modal
 const ComponentEditor: React.FC<{
   component: MaterialComponent;
+  registry: DexpiProcessClassRegistry;
   onSave: (component: MaterialComponent) => void;
   onCancel: () => void;
-}> = ({ component, onSave, onCancel }) => {
+}> = ({ component, registry, onSave, onCancel }) => {
   const [edited, setEdited] = React.useState(component);
 
   return createPortal(
@@ -1294,7 +1296,7 @@ const ComponentEditor: React.FC<{
             value={edited.type}
             onChange={(e) => setEdited({ ...edited, type: e.target.value as MaterialComponent['type'] })}
           >
-            {MATERIAL_COMPONENT_SUBCLASSES.map(name => (
+            {materialComponentClasses(registry).map(name => (
               <option key={name} value={name}>{name}</option>
             ))}
           </select>
@@ -1319,9 +1321,10 @@ const ComponentEditor: React.FC<{
 const StateEditor: React.FC<{
   state: MaterialState;
   components: MaterialComponent[];
+  registry: DexpiProcessClassRegistry;
   onSave: (state: MaterialState) => void;
   onCancel: () => void;
-}> = ({ state, components, onSave, onCancel }) => {
+}> = ({ state, components, registry, onSave, onCancel }) => {
   const [edited, setEdited] = React.useState(state);
 
   // Resolve a fraction row's component name from the declared
@@ -1454,7 +1457,7 @@ const StateEditor: React.FC<{
                 propName={s.property}
                 unit={s.unit}
                 unitEnum={s.unitEnum}
-                registry={MATERIAL_REGISTRY}
+                registry={registry}
                 onChange={(unitEnum) => {
                   const next = [...(edited.flow?.scalars ?? [])];
                   next[i] = { ...next[i], unitEnum };
