@@ -190,6 +190,80 @@ describe('registry: a profile that makes a declared property required', () => {
   }, 60_000);
 });
 
+describe('generator: a declared optional property the user requires', () => {
+  const bpmn = (body: string, element = 'dexpiType="Pumping"') => `<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:dexpi="http://dexpi.org/schema/bpmn-extension" targetNamespace="https://t/">
+    <process id="p1"><task id="A" name="Feed pump"><extensionElements>
+      <dexpi:element ${element} identifier="A">${body}</dexpi:element>
+    </extensionElements></task></process></definitions>`;
+  const flagged = (name: string) => `<dexpi:data property="${name}" required="true">x</dexpi:data>`;
+  const quantity = (name: string) => `<dexpi:components property="${name}" required="true"><dexpi:object type="Core/QualifiedValue"><dexpi:data property="Value">300</dexpi:data></dexpi:object></dexpi:components>`;
+  const run = async (
+    source: string,
+    options: { dexpiVersion?: '2.0' | '2.0.1'; profileXmls?: { name: string; xml: string }[] } = {},
+  ) => {
+    const t = new BpmnToDexpiTransformer();
+    const out = await t.transform(source, { ...options, strict: true, generateProfile: { source: 'a.profile.xml' } });
+    const generated = t.lastGeneratedProfile!;
+    const before = await DexpiProcessClassRegistry.loadDefault({ version: options.dexpiVersion, extensions: options.profileXmls });
+    return { out, generated, strict: t, before, after: before.cloneAndMergeXml('a.profile.xml', generated.xml) };
+  };
+  const prop = (reg: DexpiProcessClassRegistry, cls: string, name: string) =>
+    reg.getProperties(cls).find(p => p.name === name)!;
+  const xsdErrors = async (xml: string) =>
+    (await validateDexpiOutputXsd(xml, join(SCHEMA_DIR, 'DEXPI_XML_Schema.xsd'))).errors;
+
+  it.each(['2.0', '2.0.1'] as const)('repeats the declaration with lower=1, and loading it requires the property (%s)', async dexpiVersion => {
+    const { out, generated, before, after } = await run(bpmn(flagged('Method') + quantity('Temperature')), { dexpiVersion });
+    expect(out).toContain('<Import prefix="Profile" source="a.profile.xml"/>');
+    expect(generated.declarations).toBe(2);
+    expect(generated.xml).toMatch(/<ClassExtension name="PumpingExtension"[^]*<CompositionProperty name="Temperature" lower="1"[^]*<DataProperty name="Method" lower="1"/);
+    expect(await xsdErrors(generated.xml)).toEqual([]);
+    for (const name of ['Method', 'Temperature']) {
+      expect(prop(before, 'Pumping', name).lower).toBe(0);
+      expect(prop(after, 'Pumping', name)).toEqual({ ...prop(before, 'Pumping', name), lower: 1 });
+      expect(prop(after, 'Compressing', name).lower).toBe(prop(before, 'Compressing', name).lower);
+    }
+  });
+
+  it('keeps types and unit bindings readable outside the standard models', async () => {
+    const { generated } = await run(bpmn(flagged('Method') + quantity('Temperature')));
+    expect(generated.xml).toContain('type="Core/PhysicalQuantities.TemperatureUnit"');
+    expect(generated.xml).not.toMatch(/(type|parameter)="\//);
+  });
+
+  it('strict mode then reports other steps of the class without the property', async () => {
+    const two = bpmn(flagged('Method')).replace('</process>', `<task id="B" name="Other"><extensionElements><dexpi:element dexpiType="Pumping" identifier="B"/></extensionElements></task></process>`);
+    const errors = (await run(two)).strict.lastCardinalityValidation!.errors.filter(e => e.startsWith('Pumping.Method'));
+    expect(errors).toHaveLength(1);
+  });
+
+  it('writes a property that a custom class inherits', async () => {
+    const { generated, after } = await run(bpmn(flagged('Method'), 'dexpiType="BoosterPumping" customSuperType="Pumping"'));
+    expect(generated.xml).toMatch(/<ConcreteClass name="BoosterPumping" superTypes="Process\/Process.Pumping">[^]*<DataProperty name="Method" lower="1"/);
+    expect(prop(after, 'BoosterPumping', 'Method').lower).toBe(1);
+    expect(prop(after, 'Pumping', 'Method').lower).toBe(0);
+  });
+
+  it('imports the loaded profile that declares the property, and is quiet once a profile requires it', async () => {
+    const own = { name: 'my-site.xml', xml: `<Model name="s" uri="https://t/s">
+      <Package name="Enumerations"><Enumeration name="Grade"><EnumerationLiteral name="Food"/></Enumeration></Package>
+      <ClassExtension name="PumpingExtension" baseType="Process/Process.Pumping">
+        <DataProperty name="Grade" lower="0" upper="1" isOrdered="false" isUnique="false"><DataTypeReference type="/Enumerations.Grade"/></DataProperty>
+      </ClassExtension></Model>` };
+    const first = await run(bpmn(flagged('Grade')), { profileXmls: [own] });
+    expect(first.generated.xml).toContain('<Import prefix="my_site" source="my-site.xml"/>');
+    expect(first.generated.xml).toContain('type="my_site/Enumerations.Grade"');
+    expect(prop(first.after, 'Pumping', 'Grade').lower).toBe(1);
+    const again = await run(bpmn(flagged('Grade')), { profileXmls: [own, { name: 'a.xml', xml: first.generated.xml }] });
+    expect(again.generated.declarations).toBe(0);
+  });
+
+  it('writes nothing for what DEXPI requires already, or without the flag', async () => {
+    expect((await run(bpmn(flagged('Method'), 'dexpiType="Compressing"'))).generated.declarations).toBe(0);
+    expect((await run(bpmn(flagged('Method').replace(' required="true"', '')))).generated.declarations).toBe(0);
+  });
+});
+
 describe('generator: profile as a DEXPI XML model', () => {
   const emitted = `<?xml version="1.0"?><Model name="x" uri="https://t/">
     <Object type="Process/Process.Pumping">

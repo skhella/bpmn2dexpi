@@ -166,7 +166,7 @@ An export is self-describing: the exporter generates the document's Profile auto
 <Import prefix="Profile" source="tep.profile.xml"/>
 ```
 
-The Profile is produced whenever the model uses a class or property that the DEXPI 2.0 vocabulary (plus any loaded Profiles) does not declare — for the Tennessee Eastman example, the thermodynamic material attributes. It is written next to the document with the same base name and the suffix `.profile.xml` (`tep.xml` → `tep.profile.xml`), and the document imports it by that relative path, so the two files travel together. When the model needs nothing beyond the standard vocabulary, no Profile is written and nothing is imported.
+The Profile is produced whenever the model uses a class or property that the DEXPI 2.0 vocabulary (plus any loaded Profiles) does not declare — for the Tennessee Eastman example, the thermodynamic material attributes — or makes an optional property required. It is written next to the document with the same base name and the suffix `.profile.xml` (`tep.xml` → `tep.profile.xml`), and the document imports it by that relative path, so the two files travel together. When the model needs nothing beyond the standard vocabulary, no Profile is written and nothing is imported.
 
 - **CLI** — `node cli.js model.bpmn tep.xml` writes `tep.profile.xml` alongside; `--generate-profile FILE` chooses another path (and always writes the file); `--no-profile` opts out. When the document goes to stdout there is no file to sit next to, so no Profile is written unless `--generate-profile FILE` names one; the CLI says on stderr when the model would have needed one.
 - **UI** — the DEXPI export downloads `<name>.profile.xml` together with `<name>.xml` and says so in the export message. *Generate Profile* still produces the Profile on its own.
@@ -176,7 +176,7 @@ Use an absolute URL as `source` when the profile has a published home. `--valida
 
 Extension properties are serialised by their bare name (`<Components property="AntoineA">`), the same way the standard properties are. The schema's `property` attribute also allows the qualified form `Profile/CustomMaterialComponentExtension.AntoineA`; the *Profiles for DEXPI* draft does not prescribe either, so bare names are kept until it does.
 
-A loaded profile can make an optional property of a class required, by declaring it again with `lower="1"` in a `<ClassExtension>`: the editor then treats it as required and strict mode reports where it is missing. A profile cannot make a required property optional. The rest of the restriction half of a profile (constraints, allowed classes) is not implemented here; it depends on schema 1.1.0.
+A profile can make an optional property of a class required, by declaring it again with `lower="1"` in a `<ClassExtension>`. Tick *Required in generated Profile* on an attribute and the generated profile says so; once a profile like that is loaded, the editor treats the property as required and strict mode reports where it is missing. A profile cannot make a required property optional. The rest of the restriction half of a profile (constraints, allowed classes) is not implemented here; it depends on schema 1.1.0.
 
 ## Standards tracking
 
