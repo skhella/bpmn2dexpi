@@ -1,29 +1,12 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { AttributeNameValueRow } from './DexpiPropertiesPanel';
-import { DexpiProcessClassRegistry, type DexpiProperty } from '../transformer/DexpiProcessClassRegistry';
-import processXmlRaw from '../../dexpi-schema-files/Process.xml?raw';
-import coreXmlRaw from '../../dexpi-schema-files/Core.xml?raw';
+import type { DexpiProcessClassRegistry, DexpiProperty } from '../transformer/DexpiProcessClassRegistry';
+import type { DexpiVersion } from '../transformer/dexpiVersions';
+import { modelRegistry } from '../dexpi/modelSources';
 import type { MaterialComponent, MaterialComponentProperty } from '../dexpi/moddle/materials';
 import { buildCanonicalScalarValue } from '../dexpi/moddle/qualifiedValue';
 import { findMaterialStatesContainer } from '../utils/materialContainers';
 import { QuantityPicker } from './QuantityPicker';
-
-// Build the registry once per module so every editor render reuses the same
-// parsed Process.xml + Core.xml. Profile-extension classes (loaded into the
-// session by the user) are not included here yet — the Type dropdown is
-// derived from this base registry, so it covers every concrete subclass of
-// MaterialComponent declared in Process.xml automatically.
-const baseRegistry: DexpiProcessClassRegistry | null = (() => {
-  try {
-    return DexpiProcessClassRegistry.fromXmlSources([
-      { name: 'Process.xml', xml: processXmlRaw },
-      { name: 'Core.xml', xml: coreXmlRaw },
-    ]);
-  } catch (e) {
-    console.warn('Failed to build registry for MaterialEditorPanel:', e);
-    return null;
-  }
-})();
 
 /**
  * Properties bound to typed fields on `MaterialComponent` (identifier / label
@@ -436,9 +419,16 @@ interface MaterialEditorPanelProps {
   };
   modeler: any;
   onClose: () => void;
+  /** DEXPI Profiles loaded in the current session; their declarations join the dropdowns. */
+  loadedProfiles?: { name: string; xml: string }[];
+  /** DEXPI version whose models fill the dropdowns (default 2.0). */
+  dexpiVersion?: DexpiVersion;
 }
 
-export const MaterialEditorPanel: React.FC<MaterialEditorPanelProps> = ({ item, modeler, onClose }) => {
+export const MaterialEditorPanel: React.FC<MaterialEditorPanelProps> = ({
+  item, modeler, onClose, loadedProfiles, dexpiVersion,
+}) => {
+  const registry = useMemo(() => modelRegistry(dexpiVersion, loadedProfiles), [dexpiVersion, loadedProfiles]);
   const [edited, setEdited] = useState(item.data);
 
   // Update edited state when item changes
@@ -736,7 +726,7 @@ export const MaterialEditorPanel: React.FC<MaterialEditorPanelProps> = ({ item, 
         )}
 
         {item.type === 'component' && (
-          <ComponentSchemaDrivenForm edited={edited} setEdited={setEdited} />
+          <ComponentSchemaDrivenForm edited={edited} setEdited={setEdited} registry={registry} />
         )}
 
         {item.type === 'state' && (
@@ -765,10 +755,10 @@ export const MaterialEditorPanel: React.FC<MaterialEditorPanelProps> = ({ item, 
                 rows={3}
               />
             </div>
-            <ScalarPropertiesEditor edited={edited} setEdited={setEdited} registry={baseRegistry} />
+            <ScalarPropertiesEditor edited={edited} setEdited={setEdited} registry={registry} />
             {edited.flow?.composition?.fractions && edited.flow.composition.fractions.length > 0 && (
               <div className="form-group">
-                <CompositionBasisAndDisplayPicker edited={edited} setEdited={setEdited} registry={baseRegistry} />
+                <CompositionBasisAndDisplayPicker edited={edited} setEdited={setEdited} registry={registry} />
                 {(() => {
                   // Dynamic label derived from basis + display. Basis comes
                   // from which Composition CompositionProperty carries the
@@ -914,9 +904,10 @@ export const MaterialEditorPanel: React.FC<MaterialEditorPanelProps> = ({ item, 
 interface ComponentSchemaDrivenFormProps {
   edited: MaterialComponent;
   setEdited: (next: MaterialComponent) => void;
+  registry: DexpiProcessClassRegistry;
 }
 
-const ComponentSchemaDrivenForm: React.FC<ComponentSchemaDrivenFormProps> = ({ edited, setEdited }) => {
+const ComponentSchemaDrivenForm: React.FC<ComponentSchemaDrivenFormProps> = ({ edited, setEdited, registry }) => {
   const className = edited.type;
 
   // All data-kind + composition-kind properties declared (or inherited) on
@@ -927,10 +918,10 @@ const ComponentSchemaDrivenForm: React.FC<ComponentSchemaDrivenFormProps> = ({ e
   // UI that doesn't fit a generic row, and the audit task tracks reference
   // coverage separately.
   const declaredProps: DexpiProperty[] = useMemo(() => {
-    if (!baseRegistry || !baseRegistry.isValidClass(className)) return [];
-    return baseRegistry.getProperties(className)
+    if (!registry.isValidClass(className)) return [];
+    return registry.getProperties(className)
       .filter(p => p.kind === 'data' || p.kind === 'composition');
-  }, [className]);
+  }, [className, registry]);
 
   // Set lookup for "is this name schema-declared?" — drives whether a
   // row in `edited.properties` renders here as a declared row or as an
@@ -945,11 +936,11 @@ const ComponentSchemaDrivenForm: React.FC<ComponentSchemaDrivenFormProps> = ({ e
   // (e.g. BiologicalMaterialComponent in some future DEXPI release) it
   // appears in the Type dropdown automatically with no UI changes.
   const subclassOptions = useMemo<string[]>(() => {
-    if (!baseRegistry) return ['PureMaterialComponent', 'CustomMaterialComponent'];
-    return baseRegistry
+    if (registry.size === 0) return ['PureMaterialComponent', 'CustomMaterialComponent'];
+    return registry
       .concreteClasses()
-      .filter(c => baseRegistry.hasAncestor(c, 'MaterialComponent'));
-  }, []);
+      .filter(c => registry.hasAncestor(c, 'MaterialComponent'));
+  }, [registry]);
 
   // Project-extension rows: anything in properties[] whose name isn't on
   // the schema. Includes user-added composition rows (MolecularWeight,
@@ -1107,7 +1098,7 @@ const ComponentSchemaDrivenForm: React.FC<ComponentSchemaDrivenFormProps> = ({ e
           // that introspects the inner class's DataProperties from the
           // registry — text input by default, <select> for fields whose
           // targetType matches a declared Enumeration.
-          const innerClassName = baseRegistry?.getCompositionInnerClassName(className, prop.name) ?? null;
+          const innerClassName = registry.getCompositionInnerClassName(className, prop.name) ?? null;
           const isQualifiedValue = innerClassName === 'QualifiedValue' || innerClassName === null;
           if (!isQualifiedValue) {
             return (
@@ -1117,7 +1108,7 @@ const ComponentSchemaDrivenForm: React.FC<ComponentSchemaDrivenFormProps> = ({ e
                 labelText={labelText}
                 tooltip={tooltip}
                 innerClassName={innerClassName}
-                registry={baseRegistry}
+                registry={registry}
                 edited={edited}
                 setEdited={setEdited}
               />
@@ -1157,7 +1148,7 @@ const ComponentSchemaDrivenForm: React.FC<ComponentSchemaDrivenFormProps> = ({ e
                 propName={prop.name}
                 unit={entry?.unit}
                 unitEnum={entry?.unitEnum}
-                registry={baseRegistry}
+                registry={registry}
                 onChange={(unitEnum) => writeDeclaredComposition(prop.name, { unitEnum })}
               />
             </div>
@@ -1223,7 +1214,7 @@ const ComponentSchemaDrivenForm: React.FC<ComponentSchemaDrivenFormProps> = ({ e
 
             <AttributeNameValueRow
               attr={{ name: p.name, value: p.value }}
-              registry={baseRegistry}
+              registry={registry}
               className={className}
               onChange={(updates) => updateAdHoc(i, {
                 ...(updates.name !== undefined ? { name: updates.name } : {}),
@@ -1281,7 +1272,7 @@ const ComponentSchemaDrivenForm: React.FC<ComponentSchemaDrivenFormProps> = ({ e
                 propName={p.name}
                 unit={p.unit}
                 unitEnum={p.unitEnum}
-                registry={baseRegistry}
+                registry={registry}
                 onChange={(unitEnum) => updateAdHoc(i, { unitEnum })}
               />
             )}

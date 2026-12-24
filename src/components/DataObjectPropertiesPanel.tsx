@@ -43,34 +43,15 @@
  */
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { DexpiProcessClassRegistry } from '../transformer/DexpiProcessClassRegistry';
-import processXmlRaw from '../../dexpi-schema-files/Process.xml?raw';
-import coreXmlRaw from '../../dexpi-schema-files/Core.xml?raw';
+import type { DexpiProcessClassRegistry } from '../transformer/DexpiProcessClassRegistry';
+import type { DexpiVersion } from '../transformer/dexpiVersions';
+import { modelRegistry } from '../dexpi/modelSources';
 
-// Build from both Process.xml + Core.xml so Core-declared enums
-// (QuantityProvenance, QuantityRange) resolve via getEnumerationLiterals.
-// Guarded so a future schema breakage doesn't crash module-evaluation
-// (same pattern as MaterialEditorPanel / MaterialLibraryPanel).
-const REGISTRY: DexpiProcessClassRegistry = (() => {
-  try {
-    return DexpiProcessClassRegistry.fromXmlSources([
-      { name: 'Process.xml', xml: processXmlRaw },
-      { name: 'Core.xml', xml: coreXmlRaw },
-    ]);
-  } catch (e) {
-    console.warn('DataObjectPropertiesPanel: schema registry build failed:', e);
-    return DexpiProcessClassRegistry.empty();
-  }
-})();
-
-// Enum literal lists sourced from the schema so a future DEXPI version
-// that adds / renames a literal is picked up automatically. Default
+// The literals themselves come from the loaded models (see the panel). Default
 // values stay as plain constants because they're UX choices ("Observed"
 // is the canonical literal for instrument-derived values; "Nominal" is
 // the typical range qualifier), not enum-membership claims.
-const PROVENANCE_LITERALS = REGISTRY.getEnumerationLiterals('QuantityProvenance') ?? [];
 const DEFAULT_PROVENANCE = 'Observed';
-const RANGE_LITERALS = REGISTRY.getEnumerationLiterals('QuantityRange') ?? [];
 const DEFAULT_RANGE = 'Nominal';
 
 interface QualifiedValueDraft {
@@ -133,7 +114,7 @@ function extractDraftFromBusinessObject(bo: any): QualifiedValueDraft {
  * undefined when no step is reachable.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-function findConnectedProcessStep(element: any): { step: any; className: string } | undefined {
+function findConnectedProcessStep(element: any, registry: DexpiProcessClassRegistry): { step: any; className: string } | undefined {
   if (!element) return undefined;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const collectConnected = (el: any): any[] => {
@@ -158,13 +139,13 @@ function findConnectedProcessStep(element: any): { step: any; className: string 
   const isInstrumentationActivity = (task: any): boolean => {
     const dt = dexpiTypeOf(task);
     if (!dt) return false;
-    return REGISTRY.hasAncestor(dt, 'InstrumentationActivity');
+    return registry.hasAncestor(dt, 'InstrumentationActivity');
   };
   const firstHop = collectConnected(element).filter(t => t.type?.includes?.('Task') || t.type?.includes?.('SubProcess'));
   for (const task of firstHop) {
     if (!isInstrumentationActivity(task)) {
       const dt = dexpiTypeOf(task);
-      if (dt && REGISTRY.isValidClass(dt)) return { step: task, className: dt };
+      if (dt && registry.isValidClass(dt)) return { step: task, className: dt };
     }
   }
   // Second hop: connected task is itself instrumentation; follow its
@@ -175,7 +156,7 @@ function findConnectedProcessStep(element: any): { step: any; className: string 
       if (next === element) continue;
       if (!isInstrumentationActivity(next)) {
         const dt = dexpiTypeOf(next);
-        if (dt && REGISTRY.isValidClass(dt)) return { step: next, className: dt };
+        if (dt && registry.isValidClass(dt)) return { step: next, className: dt };
       }
     }
   }
@@ -188,9 +169,9 @@ function findConnectedProcessStep(element: any): { step: any; className: string 
  * InstrumentationActivity can measure / control on this step. Walks the
  * supertype chain via DexpiProcessClassRegistry.getProperties().
  */
-function qualifiedValuePropertiesOf(className: string): string[] {
-  if (!REGISTRY.isValidClass(className)) return [];
-  return REGISTRY.getProperties(className)
+function qualifiedValuePropertiesOf(className: string, registry: DexpiProcessClassRegistry): string[] {
+  if (!registry.isValidClass(className)) return [];
+  return registry.getProperties(className)
     .filter(p => p.kind === 'composition' && (p.targetType === 'Core/QualifiedValue' || p.targetType?.endsWith('/QualifiedValue')))
     .map(p => p.name)
     .sort();
@@ -201,18 +182,23 @@ interface DataObjectPropertiesPanelProps {
   element: any;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   modeler: any;
+  /** DEXPI Profiles loaded in the current session; their properties join the dropdown. */
+  loadedProfiles?: { name: string; xml: string }[];
+  /** DEXPI version whose models fill the dropdowns (default 2.0). */
+  dexpiVersion?: DexpiVersion;
 }
 
-export const DataObjectPropertiesPanel: React.FC<DataObjectPropertiesPanelProps> = ({ element, modeler }) => {
+export const DataObjectPropertiesPanel: React.FC<DataObjectPropertiesPanelProps> = ({ element, modeler, loadedProfiles, dexpiVersion }) => {
+  const registry = useMemo(() => modelRegistry(dexpiVersion, loadedProfiles), [dexpiVersion, loadedProfiles]);
   const [draft, setDraft] = useState<QualifiedValueDraft>(EMPTY_DRAFT);
   // Explicit custom-name mode. Without it the select is fully derived from
   // draft.property, and picking "Custom ..." while a known property is set
   // writes the same value back - the option can never activate.
   const [customMode, setCustomMode] = useState(false);
-  const connected = useMemo(() => findConnectedProcessStep(element), [element]);
+  const connected = useMemo(() => findConnectedProcessStep(element, registry), [element, registry]);
   const candidateProps = useMemo(
-    () => connected ? qualifiedValuePropertiesOf(connected.className) : [],
-    [connected],
+    () => connected ? qualifiedValuePropertiesOf(connected.className, registry) : [],
+    [connected, registry],
   );
 
   useEffect(() => {
@@ -355,7 +341,7 @@ export const DataObjectPropertiesPanel: React.FC<DataObjectPropertiesPanelProps>
           onChange={(e) => writeDraft({ ...draft, provenance: e.target.value })}
         >
           <option value="">—</option>
-          {PROVENANCE_LITERALS.map(l => <option key={l} value={l}>{l}</option>)}
+          {(registry.getEnumerationLiterals('QuantityProvenance') ?? []).map(l => <option key={l} value={l}>{l}</option>)}
         </select>
       </div>
 
@@ -367,7 +353,7 @@ export const DataObjectPropertiesPanel: React.FC<DataObjectPropertiesPanelProps>
           onChange={(e) => writeDraft({ ...draft, range: e.target.value })}
         >
           <option value="">—</option>
-          {RANGE_LITERALS.map(l => <option key={l} value={l}>{l}</option>)}
+          {(registry.getEnumerationLiterals('QuantityRange') ?? []).map(l => <option key={l} value={l}>{l}</option>)}
         </select>
       </div>
 

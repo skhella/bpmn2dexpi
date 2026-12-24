@@ -26,7 +26,15 @@ global.Element = dom.window.Element;
 
 // Defer transformer import until after DOM globals are installed (the
 // transformer module references DOMParser at evaluation time on some paths).
-const { transformer, formatFailures } = await import('./src/transformer/BpmnToDexpiTransformer.ts');
+const {
+  transformer,
+  formatFailures,
+  DEFAULT_DEXPI_VERSION,
+  DEXPI_VERSIONS,
+  dexpiVersionInfo,
+  isDexpiVersion,
+  publishedModelVersion,
+} = await import('./src/transformer/BpmnToDexpiTransformer.ts');
 const { generateProfileFromDexpiXml } = await import('./src/transformer/DexpiProfileGenerator.ts');
 const { DexpiProcessClassRegistry } = await import('./src/transformer/DexpiProcessClassRegistry.ts');
 const { validateDexpiXml } = await import('./src/transformer/validateDexpiXml.ts');
@@ -48,6 +56,11 @@ Arguments:
   output.xml   Path to output DEXPI XML file (optional, prints to stdout if not provided)
 
 Flags:
+  --dexpi-version VERSION
+                  DEXPI version to export: ${DEXPI_VERSIONS.map(v => v.id).join(' or ')} (default ${DEFAULT_DEXPI_VERSION}).
+                  Not used with --validate, which reads the version from
+                  the models the document imports.
+
   --strict        Enable Mode 2 validation: layer DEXPI 2.0 metamodel
                   property-name fidelity checks on top of XSD validation.
                   The checks run with the export's generated profile
@@ -80,10 +93,11 @@ Flags:
                   names + kinds, data types (including enumeration/unit
                   references), reference target classes, cardinality, and
                   class existence. The fidelity dimensions run against the
-                  complete published DEXPI 2.0 vocabulary (the bundled
-                  Process, Plant, and Core models) plus any --profile
-                  files; documents importing models outside that
-                  vocabulary are flagged as such rather than misreported.
+                  complete published vocabulary (the bundled Process,
+                  Plant, and Core models) of the DEXPI version the
+                  document imports, plus any --profile files; documents
+                  importing models outside that vocabulary are flagged as
+                  such rather than misreported.
                   Exit codes: 0 = XSD-valid and no fidelity findings;
                   1 = XSD-invalid or error; 2 = XSD-valid with findings.
 
@@ -114,6 +128,8 @@ to, so no profile is written unless --generate-profile FILE names one.
 Examples:
   node cli.js process.bpmn                       # Print DEXPI XML to console
   node cli.js process.bpmn output.xml            # Save DEXPI XML to file
+  node cli.js --dexpi-version 2.0.1 process.bpmn output.xml
+                                                 # Export as DEXPI 2.0.1
   node cli.js --strict process.bpmn output.xml   # Strict-mode validation
   node cli.js --strict --profile examples/profiles/sample-extension.xml
                               process.bpmn output.xml  # With Profile loaded
@@ -141,12 +157,14 @@ const strict = args.includes('--strict');
 const validateMode = args.includes('--validate');
 const noProfile = args.includes('--no-profile');
 
-// Parse value-bearing flags (--profile FILE, --generate-profile FILE) and
+// Parse value-bearing flags (--profile FILE, --generate-profile FILE,
+// --dexpi-version VERSION) and
 // positional args. Walk left-to-right so the file argument that follows
 // each flag is unambiguous regardless of where it sits relative to other
 // flags.
 const profilePaths = [];
 let generateProfilePath = null;
+let dexpiVersion = DEFAULT_DEXPI_VERSION;
 const positional = [];
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
@@ -164,6 +182,18 @@ for (let i = 0; i < args.length; i++) {
       process.exit(1);
     }
     generateProfilePath = args[++i];
+    continue;
+  }
+  if (a === '--dexpi-version') {
+    const value = args[++i];
+    if (!isDexpiVersion(value)) {
+      console.error(
+        `✗ Error: --dexpi-version requires one of: ${DEXPI_VERSIONS.map(v => v.id).join(', ')}` +
+        (value ? ` (got "${value}")` : ''),
+      );
+      process.exit(1);
+    }
+    dexpiVersion = value;
     continue;
   }
   if (a.startsWith('--')) continue; // already-handled flags (--strict, --help)
@@ -188,20 +218,38 @@ if (noProfile && generateProfilePath) {
 const profilePath = generateProfilePath
   ?? (outputPath ? outputPath.replace(/\.xml$/i, '') + '.profile.xml' : null);
 
-// ── --validate: fidelity-check an EXISTING DEXPI 2.0 XML document ─────────
+// Bundled model file of a DEXPI version.
+const readModel = (version, file) =>
+  readFileSync(join(SCHEMA_DIR, dexpiVersionInfo(version).schemaFolder, file), 'utf-8');
+
+// ── --validate: fidelity-check an EXISTING DEXPI 2.x XML document ─────────
 // No transformation happens; the input is the DEXPI file itself. The same
 // five validators as strict mode run against it (identical finding strings),
-// but over the complete published DEXPI 2.0 vocabulary: unlike the transform
+// but over the complete published vocabulary of the version the document
+// imports: unlike the transform
 // path (which authors Process documents and loads Process + Core only),
 // validation also loads the Plant model so P&ID documents check cleanly.
 // The three models share one grammar and have zero class-name collisions.
 async function validateMain() {
   try {
     const dexpiXml = readFileSync(inputPath, 'utf-8');
+    const modelVersion = publishedModelVersion(dexpiXml);
+    let version = DEXPI_VERSIONS.find(v => v.modelVersion === modelVersion)?.id;
+    if (!version) {
+      version = modelVersion ? DEXPI_VERSIONS[DEXPI_VERSIONS.length - 1].id : DEFAULT_DEXPI_VERSION;
+      console.error(
+        (modelVersion
+          ? `⚠ The document imports the DEXPI ${modelVersion} models, which are not bundled`
+          : `⚠ The document imports no published DEXPI model`) +
+        ` — checked against ${dexpiVersionInfo(version).label}.`,
+      );
+    } else {
+      console.error(`ℹ Checked against the ${dexpiVersionInfo(version).label} models, which the document imports.`);
+    }
     const sources = [
-      { name: 'Process.xml', xml: readFileSync(join(SCHEMA_DIR, 'Process.xml'), 'utf-8') },
-      { name: 'Plant.xml', xml: readFileSync(join(SCHEMA_DIR, 'Plant.xml'), 'utf-8') },
-      { name: 'Core.xml', xml: readFileSync(join(SCHEMA_DIR, 'Core.xml'), 'utf-8') },
+      { name: 'Process.xml', xml: readModel(version, 'Process.xml') },
+      { name: 'Plant.xml', xml: readModel(version, 'Plant.xml') },
+      { name: 'Core.xml', xml: readModel(version, 'Core.xml') },
       ...profilePaths.map(p => ({
         name: p.split('/').pop() || p,
         xml: readFileSync(p, 'utf-8'),
@@ -308,7 +356,7 @@ async function main() {
     // registry construction; profile-loading errors (divergent declarations / unresolved
     // supertype) throw and are caught below.
     const dexpiXml = await transformer.transform(bpmnXml, {
-      strict, profileXmls, profileImports, generateProfile,
+      dexpiVersion, strict, profileXmls, profileImports, generateProfile,
     });
 
     if (outputPath) {
@@ -336,14 +384,14 @@ async function main() {
           : `✓ Empty DEXPI Profile → ${profilePath}  (the model needs no profile; nothing imported)`
       );
     } else if (generated) {
-      console.error('ℹ The model needs no profile: nothing beyond the DEXPI 2.0 vocabulary is used.');
+      console.error('ℹ The model needs no profile: nothing beyond the published DEXPI vocabulary is used.');
     } else if (!noProfile && !outputPath) {
       // stdout mode without a profile path: say when the document would
       // have needed one, so the extension properties don't travel silently
       // without their declarations.
       const sources = [
-        { name: 'Process.xml', xml: readFileSync(join(SCHEMA_DIR, 'Process.xml'), 'utf-8') },
-        { name: 'Core.xml', xml: readFileSync(join(SCHEMA_DIR, 'Core.xml'), 'utf-8') },
+        { name: 'Process.xml', xml: readModel(dexpiVersion, 'Process.xml') },
+        { name: 'Core.xml', xml: readModel(dexpiVersion, 'Core.xml') },
         ...profileXmls,
       ];
       const reg = DexpiProcessClassRegistry.fromXmlSources(sources);

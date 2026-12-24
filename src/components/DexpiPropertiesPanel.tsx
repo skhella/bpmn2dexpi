@@ -3,31 +3,8 @@ import type { DexpiElement, DexpiPort, DexpiStream } from '../dexpi/moddle';
 import { DexpiProcessClassRegistry } from '../transformer/DexpiProcessClassRegistry';
 import { findAllMaterialStatesContainers } from '../utils/materialContainers';
 import { buildCanonicalScalarValue, readCanonicalScalar } from '../dexpi/moddle/qualifiedValue';
-// Vite ?raw import — bundles Process.xml as a string at build time (no runtime fetch needed)
-import processXmlRaw from '../../dexpi-schema-files/Process.xml?raw';
-import coreXmlRaw from '../../dexpi-schema-files/Core.xml?raw';
-
-// Build registry once at module load — synchronous, browser-safe. This is
-// the *base* registry (Process.xml only); when the user has imported DEXPI
-// Profiles, the panel rebuilds an augmented registry on demand via
-// useStepClasses() below, so Profile-declared classes (e.g. BiologicalReactor)
-// surface in the dexpiType dropdown alongside the standard DEXPI 2.0 classes.
-// Guarded build: matches the pattern used in MaterialEditorPanel and
-// MaterialLibraryPanel. If a future schema edit breaks fromXmlSources
-// (unresolved supertype, malformed XML), this panel falls back to an
-// empty registry instead of throwing at module-evaluation time and
-// crashing the entire app on import.
-const DEXPI_REGISTRY: DexpiProcessClassRegistry = (() => {
-  try {
-    return DexpiProcessClassRegistry.fromXmlSources([
-      { name: 'Process.xml', xml: processXmlRaw },
-      { name: 'Core.xml', xml: coreXmlRaw },
-    ]);
-  } catch (e) {
-    console.warn('DexpiPropertiesPanel: schema registry build failed:', e);
-    return DexpiProcessClassRegistry.empty();
-  }
-})();
+import { modelRegistry } from '../dexpi/modelSources';
+import type { DexpiVersion } from '../transformer/dexpiVersions';
 
 /**
  * Look up whether a property is required (lower>=1) on a class via the
@@ -652,9 +629,6 @@ function filterTaskClasses(allConcrete: string[]): string[] {
   return allConcrete.filter(c => !NON_TASK_CLASSES.has(c));
 }
 
-/** Default class list (no Profiles loaded) — derived from Process.xml only. */
-const STEP_CLASSES = filterTaskClasses(DEXPI_REGISTRY.concreteClasses());
-
 interface DexpiPropertiesPanelProps {
   element: any;
   modeler: any;
@@ -662,56 +636,35 @@ interface DexpiPropertiesPanelProps {
    * DEXPI Profiles loaded in the current session. When non-empty, the
    * dexpiType dropdown is augmented with Profile-declared concrete
    * classes so users can pick (e.g.) BiologicalReactor without having
-   * to fall through the Custom / external RDL escape hatch. The base
-   * Process.xml registry is the static fallback when this prop is
-   * undefined or empty.
+   * to fall through the Custom / external RDL escape hatch.
    */
   loadedProfiles?: { name: string; xml: string }[];
+  /** DEXPI version whose models fill the dropdowns (default 2.0). */
+  dexpiVersion?: DexpiVersion;
 }
 
 
-export const DexpiPropertiesPanel: React.FC<DexpiPropertiesPanelProps> = ({ element, modeler, loadedProfiles }) => {
+export const DexpiPropertiesPanel: React.FC<DexpiPropertiesPanelProps> = ({ element, modeler, loadedProfiles, dexpiVersion }) => {
   // Full registry: Process.xml + Core.xml + any loaded Profiles. Used both
   // for the dropdown class list AND for the required-flag lookup that the
   // step-attribute editor consults to lock the checkbox when a property is
   // already DEXPI/Profile-required (the bottom-right cell of the four-
   // quadrant rule).
-  const augmentedRegistry = React.useMemo<DexpiProcessClassRegistry | null>(() => {
-    try {
-      return DexpiProcessClassRegistry.fromXmlSources([
-        { name: 'Process.xml', xml: processXmlRaw },
-        { name: 'Core.xml',    xml: coreXmlRaw },
-        ...(loadedProfiles ?? []),
-      ], { strictSupertypes: false });
-    } catch {
-      return null;
-    }
-  }, [loadedProfiles]);
+  const augmentedRegistry = React.useMemo(
+    () => modelRegistry(dexpiVersion, loadedProfiles),
+    [dexpiVersion, loadedProfiles],
+  );
 
-  const dropdownClasses = React.useMemo<string[]>(() => {
-    if (!augmentedRegistry) return STEP_CLASSES;
-    if (!loadedProfiles || loadedProfiles.length === 0) return STEP_CLASSES;
-    try {
-      return filterTaskClasses(augmentedRegistry.concreteClasses());
-    } catch {
-      return STEP_CLASSES;
-    }
-  }, [augmentedRegistry, loadedProfiles]);
-  // Likewise, broaden the "is custom?" check so a Profile-declared class
-  // is recognized as standard rather than triggering the Custom-type UI.
-  const isKnownClass = React.useCallback((name: string): boolean => {
-    if (DEXPI_REGISTRY.isValidClass(name)) return true;
-    if (loadedProfiles) {
-      for (const p of loadedProfiles) {
-        // Cheap textual match avoids rebuilding the full registry just to
-        // test class membership; sufficient because Profile XML class names
-        // appear as `name="..."` attributes on ConcreteClass / AbstractClass.
-        const re = new RegExp(`<(?:Concrete|Abstract)Class[^>]*\\bname="${name.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\$&')}"`);
-        if (re.test(p.xml)) return true;
-      }
-    }
-    return false;
-  }, [loadedProfiles]);
+  const dropdownClasses = React.useMemo<string[]>(
+    () => filterTaskClasses(augmentedRegistry.concreteClasses()),
+    [augmentedRegistry],
+  );
+  // A class of the chosen version or of a loaded Profile is standard; any
+  // other name shows the Custom-type UI.
+  const isKnownClass = React.useCallback(
+    (name: string): boolean => augmentedRegistry.isValidClass(name),
+    [augmentedRegistry],
+  );
   const [dexpiType, setDexpiType] = React.useState<string>('');
   const [identifier, setIdentifier] = React.useState<string>('');
   const [uid, setUid] = React.useState<string>('');
@@ -870,7 +823,7 @@ export const DexpiPropertiesPanel: React.FC<DexpiPropertiesPanelProps> = ({ elem
       setElementName(businessObject.name || '');
       setPorts(Array.isArray(p) ? p : []);
     }
-  }, [element]);
+  }, [element, isKnownClass]);
 
   const updateDexpiElement = (updates: Partial<DexpiElement>) => {
     if (!modeler || !element) return;
@@ -1317,7 +1270,7 @@ export const DexpiPropertiesPanel: React.FC<DexpiPropertiesPanelProps> = ({ elem
               elementType === 'bpmn:ReceiveTask' ||
               elementType === 'bpmn:CallActivity') && (
               <>
-                {/* Populated from dexpi-schema-files/Process.xml + any
+                {/* Populated from the Process model of the chosen version + any
                     DEXPI Profiles loaded in the current session. The
                     Custom / external RDL escape hatch below is an
                     *instance-level* annotation (via customUri) that's
@@ -1459,7 +1412,7 @@ export const DexpiPropertiesPanel: React.FC<DexpiPropertiesPanelProps> = ({ elem
               }}
             >
               <option value="">-- Select Hierarchy Level --</option>
-              {(DEXPI_REGISTRY.getEnumerationLiterals('ProcessStepHierarchyLevel') ?? []).map(level => (
+              {(augmentedRegistry.getEnumerationLiterals('ProcessStepHierarchyLevel') ?? []).map(level => (
                 <option key={level} value={level}>{level}</option>
               ))}
             </select>
@@ -1546,7 +1499,7 @@ export const DexpiPropertiesPanel: React.FC<DexpiPropertiesPanelProps> = ({ elem
                 value={port.direction} 
                 onChange={(e) => updatePort(port.portId, { direction: e.target.value as any })}
               >
-                {(DEXPI_REGISTRY.getEnumerationLiterals('PortDirection') ?? []).map(dir => (
+                {(augmentedRegistry.getEnumerationLiterals('PortDirection') ?? []).map(dir => (
                   <option key={dir} value={dir}>{dir}</option>
                 ))}
               </select>
@@ -2107,7 +2060,7 @@ const ProcessStepAttributesSection: React.FC<{
               onChange={(e) => updateAttribute(index, { scope: e.target.value })}
             >
               <option value="">-- Select Scope --</option>
-              {(DEXPI_REGISTRY.getEnumerationLiterals('Scope') ?? []).map(scope => (
+              {(registry?.getEnumerationLiterals('Scope') ?? []).map(scope => (
                 <option key={scope} value={scope}>{scope}</option>
               ))}
             </select>
@@ -2120,7 +2073,7 @@ const ProcessStepAttributesSection: React.FC<{
               onChange={(e) => updateAttribute(index, { range: e.target.value })}
             >
               <option value="">-- Select Range --</option>
-              {(DEXPI_REGISTRY.getEnumerationLiterals('QuantityRange') ?? []).map(range => (
+              {(registry?.getEnumerationLiterals('QuantityRange') ?? []).map(range => (
                 <option key={range} value={range}>{range}</option>
               ))}
             </select>
@@ -2133,7 +2086,7 @@ const ProcessStepAttributesSection: React.FC<{
               onChange={(e) => updateAttribute(index, { provenance: e.target.value })}
             >
               <option value="">-- Select Provenance --</option>
-              {(DEXPI_REGISTRY.getEnumerationLiterals('QuantityProvenance') ?? []).map(prov => (
+              {(registry?.getEnumerationLiterals('QuantityProvenance') ?? []).map(prov => (
                 <option key={prov} value={prov}>{prov}</option>
               ))}
             </select>
@@ -2365,23 +2318,15 @@ interface StreamPropertiesPanelProps {
    *  registry that locks the required-flag checkbox when an attribute is
    *  already DEXPI/Profile-required. */
   loadedProfiles?: { name: string; xml: string }[];
+  /** DEXPI version whose models fill the dropdowns (default 2.0). */
+  dexpiVersion?: DexpiVersion;
 }
 
-export const StreamPropertiesPanel: React.FC<StreamPropertiesPanelProps> = ({ element, modeler, loadedProfiles }) => {
-  // Augmented registry for required-flag lookup. Cheap to build (parse cost
-  // is shared with the step panel's own useMemo since results are cached
-  // per profile-list reference identity).
-  const augmentedRegistry = React.useMemo<DexpiProcessClassRegistry | null>(() => {
-    try {
-      return DexpiProcessClassRegistry.fromXmlSources([
-        { name: 'Process.xml', xml: processXmlRaw },
-        { name: 'Core.xml',    xml: coreXmlRaw },
-        ...(loadedProfiles ?? []),
-      ], { strictSupertypes: false });
-    } catch {
-      return null;
-    }
-  }, [loadedProfiles]);
+export const StreamPropertiesPanel: React.FC<StreamPropertiesPanelProps> = ({ element, modeler, loadedProfiles, dexpiVersion }) => {
+  const augmentedRegistry = React.useMemo(
+    () => modelRegistry(dexpiVersion, loadedProfiles),
+    [dexpiVersion, loadedProfiles],
+  );
   // Resolve the wrapping DEXPI class for the current stream from its
   // streamType discriminator. Memoised on the BPMN element + extension
   // changes — the dependency on element is enough since a streamType edit
@@ -3108,7 +3053,7 @@ export const StreamPropertiesPanel: React.FC<StreamPropertiesPanelProps> = ({ el
     return [...(dataObj.incoming || []), ...(dataObj.outgoing || [])].some((c: any) => {
       const other = c.source === dataObj ? c.target : c.source;
       const t = other ? typeOfTask(other) : '';
-      return !!t && DEXPI_REGISTRY.hasAncestor(t, 'InstrumentationActivity');
+      return !!t && augmentedRegistry.hasAncestor(t, 'InstrumentationActivity');
     });
   })();
 
@@ -3582,7 +3527,7 @@ export const StreamPropertiesPanel: React.FC<StreamPropertiesPanelProps> = ({ el
                 onChange={(e) => updateAttribute(index, { scope: e.target.value })}
               >
                 <option value="">-- Select Scope --</option>
-                {(DEXPI_REGISTRY.getEnumerationLiterals('Scope') ?? []).map(scope => (
+                {(augmentedRegistry.getEnumerationLiterals('Scope') ?? []).map(scope => (
                   <option key={scope} value={scope}>{scope}</option>
                 ))}
               </select>
@@ -3595,7 +3540,7 @@ export const StreamPropertiesPanel: React.FC<StreamPropertiesPanelProps> = ({ el
                 onChange={(e) => updateAttribute(index, { range: e.target.value })}
               >
                 <option value="">-- Select Range --</option>
-                {(DEXPI_REGISTRY.getEnumerationLiterals('QuantityRange') ?? []).map(range => (
+                {(augmentedRegistry.getEnumerationLiterals('QuantityRange') ?? []).map(range => (
                   <option key={range} value={range}>{range}</option>
                 ))}
               </select>
@@ -3608,7 +3553,7 @@ export const StreamPropertiesPanel: React.FC<StreamPropertiesPanelProps> = ({ el
                 onChange={(e) => updateAttribute(index, { provenance: e.target.value })}
               >
                 <option value="">-- Select Provenance --</option>
-                {(DEXPI_REGISTRY.getEnumerationLiterals('QuantityProvenance') ?? []).map(prov => (
+                {(augmentedRegistry.getEnumerationLiterals('QuantityProvenance') ?? []).map(prov => (
                   <option key={prov} value={prov}>{prov}</option>
                 ))}
               </select>

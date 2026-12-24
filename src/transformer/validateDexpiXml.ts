@@ -110,7 +110,7 @@ export function checkImportPrefixes(xml: string, loadedProfileNames: string[] = 
     if (!known) {
       warnings.push(
         `Document imports "${source}" (prefix "${prefix}"), which is not ` +
-        `part of the bundled vocabulary (the DEXPI 2.0 Process, Plant, and ` +
+        `part of the bundled vocabulary (the DEXPI Process, Plant, and ` +
         `Core models, plus any loaded Profiles). Classes from it will be ` +
         `reported as unknown; supply the model file via --profile if ` +
         `available.`,

@@ -1,15 +1,19 @@
 # DEXPI Schema Files
 
-This folder contains XML schema files from the **DEXPI (Data Exchange in the Process Industry)** specification, version 2.0.
+This folder contains XML schema files from the **DEXPI (Data Exchange in the Process Industry)** specification, versions 2.0.0 and 2.0.1.
 
 ## Files
 
-- **DEXPI_XML_Schema.xsd** - Official DEXPI 2.0 XML Schema (serialization grammar)
+- **DEXPI_XML_Schema.xsd** - Official DEXPI XML Schema (serialization grammar); identical in 2.0.0 and 2.0.1
 - **Core.xml** - DEXPI 2.0 Core model (shared foundation: physical quantities, diagram primitives, …)
 - **Process.xml** - DEXPI 2.0 Process model (block flow / process flow diagrams)
 - **Plant.xml** - DEXPI 2.0 Plant model (piping & instrumentation diagrams); loaded by `--validate` so P&ID documents check against their own vocabulary
 
 All four files are unmodified copies of the official DEXPI Specification 2.0.0 build artifacts (the same files published under `https://data.dexpi.org/models/2.0.0/`), byte-identical to the specification repository's CI output.
+
+- **2.0.1/** - `Core.xml`, `Process.xml` and `Plant.xml` of version 2.0.1, unmodified copies of the build output of the specification repository's tag `V2.0.1` (published under `https://data.dexpi.org/models/2.0.1/`)
+
+Which folder is used follows the DEXPI version chosen for an export or named by the imports of a document (`src/transformer/dexpiVersions.ts`). What changed between the two versions for this tool is listed in the project README under *Standards tracking*.
 
 ### Draft, not used by the tool
 
@@ -42,7 +46,7 @@ These schema files are part of the DEXPI specification, licensed under the **Cre
 
 ## Usage
 
-The bpmn2dexpi exports reference these models. The exported DEXPI XML files import them via:
+The bpmn2dexpi exports reference these models. The exported DEXPI XML files import them via (2.0.1 exports name `models/2.0.1/` instead):
 
 ```xml
 <Import prefix="Core" source="https://data.dexpi.org/models/2.0.0/Core.xml"/>
