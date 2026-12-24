@@ -166,7 +166,9 @@
       "meta": { "allowedIn": ["bpmn:Process"] },
       "properties": [
         { "name": "caseName", "type": "CaseName" },
-        { "name": "materialStates", "type": "MaterialState", "isMany": true }
+        { "name": "materialStates", "type": "MaterialState", "isMany": true },
+        { "name": "materialStateTypes", "type": "MaterialStateType", "isMany": true },
+        { "name": "compositions", "type": "Composition", "isMany": true }
       ]
     },
     {

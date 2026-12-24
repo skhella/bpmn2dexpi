@@ -53,6 +53,22 @@ export default class AutoTypeBehavior extends CommandInterceptor {
       }, 50);
     });
 
+    // Dragging a stream's end to another step (or dropping a step onto the
+    // stream) leaves its stored port behind on the old step.
+    this.postExecuted('connection.reconnect', (event: any) => {
+      const { connection, oldSource, oldTarget } = event.context;
+      if (connection.source !== oldSource) this.moveStreamEnd(connection, 'source', oldSource);
+      if (connection.target !== oldTarget) this.moveStreamEnd(connection, 'target', oldTarget);
+    });
+
+    // Editing a step's ports can rename or remove one that a stream uses.
+    this.postExecuted('element.updateProperties', (event: any) => {
+      const el = event.context?.element;
+      if (!el || el.waypoints) return;
+      (el.outgoing || []).forEach((c: any) => this.syncStreamEnd(c, 'source'));
+      (el.incoming || []).forEach((c: any) => this.syncStreamEnd(c, 'target'));
+    });
+
     // Re-classifying a task (e.g. to MeasuringProcessVariable, or away
     // from it) changes whether its data-association chains may carry
     // InformationPorts — reconcile every attached chain. The reconciling
@@ -297,9 +313,8 @@ export default class AutoTypeBehavior extends CommandInterceptor {
         } else {
           if (!annotated || !this.hasPortId(other, annotated)) {
             const portName = this.getNextPortName(other, outlet ? 'IO' : 'II');
-            this.createPort(other, portName, 'InformationPort', outlet ? 'Outlet' : 'Inlet');
+            const pid = this.createPort(other, portName, 'InformationPort', outlet ? 'Outlet' : 'Inlet');
             if (stream) {
-              const pid = `${other.businessObject.id}_${portName}_port`;
               if (outlet) stream.sourcePortId = pid;
               else stream.targetPortId = pid;
               this.modeling.updateProperties(assoc, {
@@ -351,10 +366,98 @@ export default class AutoTypeBehavior extends CommandInterceptor {
     extensionElements.values.push(stream);
 
     // Auto-generate ports on source and target elements
-    this.autoGeneratePorts(connection, stream.streamType);
+    this.autoGeneratePorts(connection, stream);
   }
 
-  private autoGeneratePorts(connection: any, streamType: string): void {
+  /** Port type and port name prefixes for a kind of flow. */
+  private portKind(streamType: string): { portType: string; outletPrefix: string; inletPrefix: string } {
+    switch (streamType) {
+      case 'ThermalEnergyFlow':
+        return { portType: 'ThermalEnergyPort', outletPrefix: 'TEO', inletPrefix: 'TEI' };
+      case 'MechanicalEnergyFlow':
+        return { portType: 'MechanicalEnergyPort', outletPrefix: 'MEO', inletPrefix: 'MEI' };
+      case 'ElectricalEnergyFlow':
+        return { portType: 'ElectricalEnergyPort', outletPrefix: 'EEO', inletPrefix: 'EEI' };
+      case 'EnergyFlow': // generic fallback
+        return { portType: 'ThermalEnergyPort', outletPrefix: 'TEO', inletPrefix: 'TEI' };
+      case 'InformationFlow':
+        return { portType: 'InformationPort', outletPrefix: 'IO', inletPrefix: 'II' };
+      default: // MaterialFlow
+        return { portType: 'MaterialPort', outletPrefix: 'MO', inletPrefix: 'MI' };
+    }
+  }
+
+  private portsOf(element: any): any[] | undefined {
+    const values = element?.businessObject?.extensionElements?.values;
+    return Array.isArray(values)
+      ? values.find((e: any) => e.$type === 'dexpi:Element' || e.$type === 'dexpi:element')?.ports
+      : undefined;
+  }
+
+  /** The port a stream's stored reference means, by the rules of the export. */
+  private findPort(element: any, ref: string): any | undefined {
+    return this.portsOf(element)?.find((p: any) => {
+      const id = p.portId || p.id;
+      return id === ref || id === `${element.businessObject.id}_${ref}` || p.name === ref;
+    });
+  }
+
+  /** Replace one end of a "MO1 - MI1" or "MO1 - Feed - MI1" stream name. */
+  private renamedEnd(name: string, end: 'source' | 'target', oldPort: string, newPort: string): string {
+    const parts = name.split(' - ');
+    const at = end === 'source' ? 0 : parts.length - 1;
+    if (parts.length < 2 || parts[at].trim() !== oldPort) return name;
+    parts[at] = newPort;
+    return parts.join(' - ');
+  }
+
+  /**
+   * Give a reconnected stream a port on its new step. The old port stays, as
+   * it does when a stream is deleted. Streams without a stored port are left
+   * alone.
+   */
+  private moveStreamEnd(connection: any, end: 'source' | 'target', oldElement: any): void {
+    if (connection.type !== 'bpmn:SequenceFlow') return;
+    const stream = this.getStreamAnnotation(connection);
+    const key = end === 'source' ? 'sourcePortId' : 'targetPortId';
+    const element = connection[end];
+    if (!stream?.[key] || !element || this.findPort(element, stream[key])) return;
+
+    const { portType, outletPrefix, inletPrefix } = this.portKind(stream.streamType);
+    const portName = this.getNextPortName(element, end === 'source' ? outletPrefix : inletPrefix);
+    const oldPortName = this.findPort(oldElement, stream[key])?.name;
+    const portId = this.createPort(element, portName, portType, end === 'source' ? 'Outlet' : 'Inlet');
+    this.modeling.updateModdleProperties(connection, stream, { [key]: portId });
+
+    const name = connection.businessObject.name || '';
+    const newName = oldPortName ? this.renamedEnd(name, end, oldPortName, portName) : name;
+    if (newName !== name) this.modeling.updateProperties(connection, { name: newName });
+  }
+
+  /**
+   * Keep a stream's stored port valid after an edit of the step's ports. If
+   * the id is gone, follow the port that the stream's name shows; without one,
+   * drop the reference, because the export leaves out a stream that names an
+   * unknown port.
+   */
+  private syncStreamEnd(connection: any, end: 'source' | 'target'): void {
+    if (connection.type !== 'bpmn:SequenceFlow') return;
+    const stream = this.getStreamAnnotation(connection);
+    const key = end === 'source' ? 'sourcePortId' : 'targetPortId';
+    const element = connection[end];
+    const ports = this.portsOf(element);
+    if (!stream?.[key] || !ports || this.findPort(element, stream[key])) return;
+
+    const parts = (connection.businessObject.name || '').split(' - ').map((p: string) => p.trim());
+    const shown = parts.length > 1 ? parts[end === 'source' ? 0 : parts.length - 1] : '';
+    const port = shown ? ports.find((p: any) => p.name === shown) : undefined;
+    this.modeling.updateModdleProperties(connection, stream, {
+      [key]: port ? port.portId || port.id : undefined,
+    });
+  }
+
+  private autoGeneratePorts(connection: any, stream: any): void {
+    const streamType = stream.streamType;
     const source = connection.source;
     const target = connection.target;
 
@@ -366,34 +469,18 @@ export default class AutoTypeBehavior extends CommandInterceptor {
       return;
     }
 
-    // Determine port type based on stream type
-    // Determine port type and name prefixes based on stream type
-    let portType = 'MaterialPort';
-    let outletPrefix = 'MO';
-    let inletPrefix = 'MI';
-
-    switch (streamType) {
-      case 'ThermalEnergyFlow':
-        portType = 'ThermalEnergyPort'; outletPrefix = 'TEO'; inletPrefix = 'TEI'; break;
-      case 'MechanicalEnergyFlow':
-        portType = 'MechanicalEnergyPort'; outletPrefix = 'MEO'; inletPrefix = 'MEI'; break;
-      case 'ElectricalEnergyFlow':
-        portType = 'ElectricalEnergyPort'; outletPrefix = 'EEO'; inletPrefix = 'EEI'; break;
-      case 'EnergyFlow':
-        portType = 'ThermalEnergyPort'; outletPrefix = 'TEO'; inletPrefix = 'TEI'; break; // generic fallback
-      case 'InformationFlow':
-        portType = 'InformationPort'; outletPrefix = 'IO'; inletPrefix = 'II'; break;
-      // MaterialFlow: defaults above
-    }
+    const { portType, outletPrefix, inletPrefix } = this.portKind(streamType);
 
     // Create outlet port on source
     const outletPortName = this.getNextPortName(source, outletPrefix);
-    this.createPort(source, outletPortName, portType, 'Outlet');
+    stream.sourcePortId = this.createPort(source, outletPortName, portType, 'Outlet');
 
     // Create inlet port on target
     const inletPortName = this.getNextPortName(target, inletPrefix);
-    this.createPort(target, inletPortName, portType, 'Inlet');
+    stream.targetPortId = this.createPort(target, inletPortName, portType, 'Inlet');
 
+    // The stream now names its own ports (sourcePortId / targetPortId). Without
+    // that, the export attaches every stream to the step's first port.
     // Update connection name to show port connection
     this.modeling.updateProperties(connection, {
       name: `${outletPortName} - ${inletPortName}`
@@ -449,7 +536,8 @@ export default class AutoTypeBehavior extends CommandInterceptor {
     return `${prefix}${maxNumber + 1}`;
   }
 
-  private createPort(element: any, portName: string, portType: string, direction: string): void {
+  /** Add a port to a step and return its id. */
+  private createPort(element: any, portName: string, portType: string, direction: string): string {
     const businessObject = element.businessObject;
 
     // Ensure extension elements exist
@@ -481,6 +569,10 @@ export default class AutoTypeBehavior extends CommandInterceptor {
     // Create the port using dexpi:Port type
     const port = this.moddle.create('dexpi:Port');
     port.portId = `${businessObject.id}_${portName}_port`;
+    // A renamed port keeps its id, so the id of a new one can be taken.
+    for (let n = 2; this.hasPortId(element, port.portId); n++) {
+      port.portId = `${businessObject.id}_${portName}_${n}_port`;
+    }
     port.name = portName;
     port.portType = portType;
     port.direction = direction;
@@ -494,5 +586,6 @@ export default class AutoTypeBehavior extends CommandInterceptor {
 
     // Fire element.changed event
     this.eventBus.fire('element.changed', { element });
+    return port.portId;
   }
 }

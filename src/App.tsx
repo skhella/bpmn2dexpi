@@ -1048,7 +1048,7 @@ function App() {
     setShowSvgExportDialog(true);
   };
 
-  const handleExportNeo4j = async (config: Neo4jConfig, _options: { clearDatabase: boolean }) => {
+  const handleExportNeo4j = async (config: Neo4jConfig, options: { clearDatabase: boolean }) => {
     if (!modeler) return;
 
     setNeo4jExporting(true);
@@ -1076,7 +1076,7 @@ function App() {
       // Export to Neo4j
       const exportResult = await exportToNeo4j(dexpiXml, config, (current: number, total: number) => {
         setNeo4jProgress({ current, total, stage: 'Executing queries...' });
-      });
+      }, { clearDatabase: options.clearDatabase });
 
       if (exportResult.success) {
         setValidationMessage(`✓ ${exportResult.message}`);

@@ -13,6 +13,7 @@ import type {
   ValidationResult,
 } from './types';
 import { TransformerLogger } from './TransformerLogger';
+import { isAmbiguousDecimal, parseDecimal } from './parseDecimal';
 import { DexpiProcessClassRegistry } from './DexpiProcessClassRegistry';
 import {
   validateEmittedDexpiXml as validateDexpiPropertyNamesImpl,
@@ -4069,7 +4070,7 @@ export class BpmnToDexpiTransformer {
         { '$': { 'property': 'Unit' }, 'DataReference': { '$': { 'data': unitRef } } },
       ];
       for (const v of opts.values!) {
-        const n = parseFloat(v);
+        const n = this.readNumber(v, opts);
         vecData.push({
           '$': { 'property': 'Values' },
           ...(isNaN(n) ? { 'Undefined': {} } : { 'Double': n }),
@@ -4085,7 +4086,7 @@ export class BpmnToDexpiTransformer {
 
     // Scalar.
     if (opts.value === undefined || opts.value === '') return { 'Undefined': {} };
-    const num = parseFloat(opts.value);
+    const num = this.readNumber(opts.value, opts);
     if (isNaN(num)) return { 'String': opts.value }; // non-numeric (rare; out of the unit path)
     if (unitRef) {
       return {
@@ -4099,6 +4100,22 @@ export class BpmnToDexpiTransformer {
       };
     }
     return { 'Double': num }; // the Double arm of QualifiedValue.Type
+  }
+
+  /**
+   * Read an authored measurement as a number, accepting a decimal comma.
+   * Text that only starts like a number ("10-20") gives NaN instead of the
+   * cut-off part, and is reported.
+   */
+  private readNumber(text: string, opts: { className: string; property: string }): number {
+    const n = parseDecimal(text);
+    const where = `QualifiedValue ${opts.className}.${opts.property}`;
+    if (isNaN(n) && !isNaN(parseFloat(text))) {
+      this.logger.warn(`${where}: "${text}" is not a single number, so it is not written as one.`);
+    } else if (isAmbiguousDecimal(text)) {
+      this.logger.warn(`${where}: "${text}" is read as ${n}. Write it without the comma if thousands are meant.`);
+    }
+    return n;
   }
 
   /**
