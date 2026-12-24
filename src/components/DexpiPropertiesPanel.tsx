@@ -2,6 +2,7 @@ import React from 'react';
 import type { DexpiElement, DexpiPort, DexpiStream } from '../dexpi/moddle';
 import { DexpiProcessClassRegistry } from '../transformer/DexpiProcessClassRegistry';
 import { findAllMaterialStatesContainers } from '../utils/materialContainers';
+import { isMaterialState, materialEntries, setReference, streamOf } from '../utils/materialStore';
 import { buildCanonicalScalarValue, readCanonicalScalar } from '../dexpi/moddle/qualifiedValue';
 // Vite ?raw import — bundles Process.xml as a string at build time (no runtime fetch needed)
 import processXmlRaw from '../../dexpi-schema-files/Process.xml?raw';
@@ -2467,22 +2468,15 @@ export const StreamPropertiesPanel: React.FC<StreamPropertiesPanelProps> = ({ el
       if (el.type !== 'bpmn:DataObjectReference') return;
       const vals = el.businessObject?.extensionElements?.values;
       if (!Array.isArray(vals)) return;
-      vals.forEach((val: any) => {
+      materialEntries(vals).forEach((val: any) => {
         if (val?.uid) byUid.set(val.uid, val);
       });
     });
     stateDataObjs.forEach((dataObj: any) => {
       if (dataObj?.businessObject?.extensionElements?.values) {
-        dataObj.businessObject.extensionElements.values.forEach((val: any) => {
-          // Filter MaterialState entries (and *only* MaterialState, not
-          // MaterialStateType) — only the actual states should appear in
-          // the dropdown.
-          if (val.$type === 'MaterialState' ||
-              (val.$type && val.$type.includes('MaterialState') &&
-               !val.$type.includes('MaterialStateType'))) {
-            states.push(val);
-          }
-        });
+        // Only the states themselves belong in the dropdown, not their
+        // MaterialStateTypes. States grouped in a Case count too.
+        states.push(...materialEntries(dataObj.businessObject.extensionElements.values).filter(isMaterialState));
       }
     });
     setAllMaterialStates(states);
@@ -2812,8 +2806,8 @@ export const StreamPropertiesPanel: React.FC<StreamPropertiesPanelProps> = ({ el
               let foundState = null;
               for (const dataObj of stateDataObjs) {
                 if (dataObj?.businessObject?.extensionElements?.values) {
-                  const state = dataObj.businessObject.extensionElements.values.find((val: any) => 
-                    (val.$type === 'MaterialState' || val.$type?.includes('MaterialState')) && val.uid === stateRef.uidRef
+                  const state = materialEntries(dataObj.businessObject.extensionElements.values).find((val: any) =>
+                    isMaterialState(val) && val.uid === stateRef.uidRef
                   );
                   if (state) {
                     foundState = state;
@@ -3204,31 +3198,12 @@ export const StreamPropertiesPanel: React.FC<StreamPropertiesPanelProps> = ({ el
                 businessObject.extensionElements.values = [];
               }
               
-              let dexpiStream = businessObject.extensionElements.values.find(
-                (e: any) => e.$type === 'Stream' || e.$type?.includes('Stream')
-              );
-              
+              let dexpiStream = streamOf(element);
               if (!dexpiStream) {
-                dexpiStream = moddle.create('Stream');
-                // eslint-disable-next-line react-hooks/immutability
-                dexpiStream.$children = [];
+                dexpiStream = moddle.create('dexpi:Stream');
                 businessObject.extensionElements.values.push(dexpiStream);
               }
-              
-              if (!dexpiStream.$children) {
-                // eslint-disable-next-line react-hooks/immutability
-                dexpiStream.$children = [];
-              }
-              
-              // Update or create MaterialStateReference
-              let stateRef = dexpiStream.$children.find((c: any) => c.$type === 'MaterialStateReference');
-              if (stateRef) {
-                stateRef.uidRef = newUid;
-              } else {
-                stateRef = moddle.create('MaterialStateReference');
-                stateRef.uidRef = newUid;
-                dexpiStream.$children.push(stateRef);
-              }
+              setReference(moddle, dexpiStream, 'MaterialStateReference', newUid);
               
               modeling.updateProperties(element, {
                 extensionElements: businessObject.extensionElements

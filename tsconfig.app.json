@@ -26,5 +26,5 @@
     "noUncheckedSideEffectImports": true
   },
   "include": ["src"],
-  "exclude": ["src/**/__tests__/**", "node_modules", "dist"]
+  "exclude": ["src/**/__tests__/**", "src/test/**", "node_modules", "dist"]
 }

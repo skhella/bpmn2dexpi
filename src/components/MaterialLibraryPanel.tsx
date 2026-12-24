@@ -15,15 +15,28 @@ import processXmlRaw from '../../dexpi-schema-files/Process.xml?raw';
 import coreXmlRaw from '../../dexpi-schema-files/Core.xml?raw';
 import {
   buildCanonicalScalarValue,
-  buildCanonicalVectorValue,
   readCanonicalScalar,
-  readCanonicalVector,
 } from '../dexpi/moddle/qualifiedValue';
 import {
-  findMaterialStatesContainer,
   findMaterialTemplatesContainer,
   findAllMaterialStatesContainers,
 } from '../utils/materialContainers';
+import {
+  addMaterialState,
+  caseEntries,
+  caseNameOf,
+  createCase,
+  isMaterialState,
+  readComposition,
+  readScalars,
+  removeMaterialState,
+  renameCase,
+  setReference,
+  streamOf,
+  streamsUsingState,
+  updateMaterialState,
+} from '../utils/materialStore';
+import { parseDecimal } from '../transformer/parseDecimal';
 import { QuantityPicker } from './QuantityPicker';
 
 // Registry built once per module — used by ComponentEditor to enumerate
@@ -85,9 +98,25 @@ export const MaterialLibraryPanel: React.FC<MaterialLibraryPanelProps> = ({
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   React.useEffect(() => {
-    if (modeler) {
-      loadMaterialData();
-    }
+    if (!modeler) return;
+    loadMaterialData();
+    // The lists below are a copy of the diagram's data, and saving a template
+    // or component writes the whole list back. Reload whenever the diagram's
+    // materials change elsewhere (side panel, undo, import), so that a save
+    // never puts old values back.
+    const eventBus = modeler.get('eventBus');
+    const reload = () => loadMaterialData();
+    const reloadIfMaterial = ({ elements }: { elements: { type?: string }[] }) => {
+      if (elements.some(el => el.type === 'bpmn:DataObjectReference' || el.type === 'bpmn:SequenceFlow')) {
+        reload();
+      }
+    };
+    eventBus.on('elements.changed', reloadIfMaterial);
+    eventBus.on('import.done', reload);
+    return () => {
+      eventBus.off('elements.changed', reloadIfMaterial);
+      eventBus.off('import.done', reload);
+    };
   // eslint-disable-next-line no-use-before-define
   }, [modeler]);
 
@@ -147,50 +176,6 @@ export const MaterialLibraryPanel: React.FC<MaterialLibraryPanelProps> = ({
       }
     }
     return '';
-  };
-
-  /**
-   * Locate the inner <dexpi:object> of a Components carrier with the given
-   * property name. Used to read QualifiedValue payloads.
-   */
-  const readComponentsObject = (parent: any, propertyName: string): any => {
-    if (!parent) return null;
-    if (Array.isArray(parent.components)) {
-      for (const carrier of parent.components) {
-        const prop = carrier.property ?? carrier.$attrs?.property;
-        if (prop !== propertyName) continue;
-        const obj = (carrier.objects ?? carrier.$children ?? []).find((o: any) =>
-          (o.$type || '').toLowerCase().includes('object')
-        );
-        if (obj) return obj;
-      }
-    }
-    if (parent.$children) {
-      for (const carrier of parent.$children) {
-        const t = (carrier.$type || '').toLowerCase();
-        if ((t === 'dexpi:components' || t === 'components') &&
-            (carrier.property ?? carrier.$attrs?.property) === propertyName) {
-          const obj = (carrier.$children ?? []).find((o: any) =>
-            (o.$type || '').toLowerCase().includes('object')
-          );
-          if (obj) return obj;
-        }
-      }
-    }
-    return null;
-  };
-
-  /**
-   * Read a QualifiedValue's typed Values + Unit. Returns multi-valued vector
-   * for PhysicalQuantityVector targets; for scalar QualifiedValue,
-   * `values[0]` is the single value.
-   */
-  const readQualifiedValueVector = (qvObj: any): { values: string[]; unit: string } => {
-    if (!qvObj) return { values: [], unit: '' };
-    // Prefers the canonical nested PhysicalQuantityVector carrier; falls back
-    // to flat Values + Unit so pre-canonical saves still load.
-    const { values, unit } = readCanonicalVector(qvObj.data ?? qvObj.$children ?? []);
-    return { values, unit: unit ?? '' };
   };
 
   const loadMaterialData = () => {
@@ -483,23 +468,7 @@ export const MaterialLibraryPanel: React.FC<MaterialLibraryPanelProps> = ({
       // Canonical names declared in Process.xml (MassFlow, VolumeFlow, ...)
       // and project-extension names (MoleFlow, etc.) are treated identically;
       // the Profile generator captures non-canonical names at export time.
-      const scalars: { property: string; value: string; unit?: string; unitEnum?: string }[] = [];
-      if (stateType) {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        for (const child of (stateType.$children ?? []) as any[]) {
-          if (child?.$type !== 'Components') continue;
-          const property = child.property;
-          if (!property) continue;
-          // Authored quantity choice for a custom unit — round-trip so the
-          // picker shows it again on re-open (see MaterialComponentProperty.unitEnum).
-          const unitEnum = child.unitEnum ?? child.$attrs?.unitEnum ?? undefined;
-          const qv = readComponentsObject(stateType, property);
-          if (!qv) continue;
-          const { values, unit } = readQualifiedValueVector(qv);
-          if (values.length === 0) continue;
-          scalars.push({ property, value: values[0], unit: unit || undefined, unitEnum });
-        }
-      }
+      const scalars = stateType ? readScalars(stateType) : [];
 
       // Composition's per-component fractions live on Composition.MoleFractiona
       // (sic — Process.xml typo; the accepted DEXPI correction renames it
@@ -508,29 +477,10 @@ export const MaterialLibraryPanel: React.FC<MaterialLibraryPanelProps> = ({
       // with its MaterialComponent uid via the host Stream's
       // MaterialTemplateReference (lookup at index N matches the template's
       // ListOfComponents at index N).
-      let basis = '';
-      // Authored fraction unit; left empty (fail-closed) when the vector
-      // carries no Unit, never defaulted to a non-literal placeholder token.
-      let fractionUnit = '';
-      let rawFractionValues: number[] = [];
-      let display = '';
-      if (composition) {
-        display = readData(composition, 'Display');
-        for (const [propName, basisLabel] of [
-          ['MoleFractiona', 'Mole'],
-          ['MoleFractions', 'Mole'],
-          ['MassFractions', 'Mass'],
-        ] as const) {
-          const qv = readComponentsObject(composition, propName);
-          if (qv) {
-            basis = basisLabel;
-            const { values, unit } = readQualifiedValueVector(qv);
-            rawFractionValues = values.map(v => parseFloat(v) || 0);
-            if (unit) fractionUnit = unit;
-            break;
-          }
-        }
-      }
+      // The unit is the authored one and stays empty when the vector has none.
+      const { basis, display, unit: fractionUnit, values: fractionTexts } =
+        composition ? readComposition(composition) : { basis: '', display: '', unit: '', values: [] };
+      const rawFractionValues = fractionTexts.map(v => parseDecimal(v) || 0);
 
       // Resolve component refs for this state via the host stream's template.
       const templateUid = templateByState[stateVal.uid];
@@ -572,9 +522,7 @@ export const MaterialLibraryPanel: React.FC<MaterialLibraryPanelProps> = ({
           // NEW STRUCTURE: Process Case elements containing CaseName and MaterialStates
           extValues.forEach((val: any) => {
             if (val.$type === 'Case' || val.$type === 'dexpi:Case') {
-              // Extract case name from nested CaseName element
-              const caseNameElement = val.$children?.find((c: any) => c.$type === 'CaseName' || c.$type === 'dexpi:CaseName');
-              const groupName = caseNameElement?.$body || 'Unnamed Case';
+              const groupName = caseNameOf(val) ?? 'Unnamed Case';
               
               if (!groupedStates[groupName]) {
                 groupedStates[groupName] = [];
@@ -585,11 +533,8 @@ export const MaterialLibraryPanel: React.FC<MaterialLibraryPanelProps> = ({
               // Composition uid resolution are the Case's own children
               // (where MaterialStateType + Composition blocks live alongside
               // the MaterialStates).
-              const caseSiblings = val.$children || [];
-              const statesInCase = caseSiblings.filter((c: any) =>
-                (c.$type === 'MaterialState' ||
-                  (c.$type?.includes('MaterialState') && !c.$type?.includes('MaterialStateType')))
-              );
+              const caseSiblings = caseEntries(val);
+              const statesInCase = caseSiblings.filter(isMaterialState);
               statesInCase.forEach((stateVal: any) => {
                 const state = buildState(stateVal, caseSiblings, groupName);
                 loadedStates.push(state);
@@ -630,7 +575,8 @@ export const MaterialLibraryPanel: React.FC<MaterialLibraryPanelProps> = ({
     setComponents(loadedComponents);
     setStates(loadedStates);
     setStateGroups(groupedStates);
-    setExpandedGroups(initialExpandedState);
+    setExpandedGroups(prev => ({ ...initialExpandedState, ...prev }));
+    setSelectedTemplate(prev => loadedTemplates.find(t => t.uid === prev?.uid) ?? null);
   };
 
   const addTemplate = () => {
@@ -653,7 +599,7 @@ export const MaterialLibraryPanel: React.FC<MaterialLibraryPanelProps> = ({
       : [...templates, template];
     
     setTemplates(updatedTemplates);
-    saveMaterialData(updatedTemplates, components, states);
+    saveMaterialData(updatedTemplates, components);
     setEditingTemplate(null);
   };
 
@@ -661,7 +607,7 @@ export const MaterialLibraryPanel: React.FC<MaterialLibraryPanelProps> = ({
     if (confirm('Delete this template?')) {
       const updatedTemplates = templates.filter(t => t.uid !== uid);
       setTemplates(updatedTemplates);
-      saveMaterialData(updatedTemplates, components, states);
+      saveMaterialData(updatedTemplates, components);
     }
   };
 
@@ -682,7 +628,7 @@ export const MaterialLibraryPanel: React.FC<MaterialLibraryPanelProps> = ({
       : [...components, component];
     
     setComponents(updatedComponents);
-    saveMaterialData(templates, updatedComponents, states);
+    saveMaterialData(templates, updatedComponents);
     setEditingComponent(null);
   };
 
@@ -690,7 +636,7 @@ export const MaterialLibraryPanel: React.FC<MaterialLibraryPanelProps> = ({
     if (confirm('Delete this component?')) {
       const updatedComponents = components.filter(c => c.uid !== uid);
       setComponents(updatedComponents);
-      saveMaterialData(templates, updatedComponents, states);
+      saveMaterialData(templates, updatedComponents);
     }
   };
 
@@ -712,65 +658,32 @@ export const MaterialLibraryPanel: React.FC<MaterialLibraryPanelProps> = ({
     const caseName = prompt('Enter name for new material states case:', 'New Case');
     if (!caseName) return;
 
-    const elementRegistry = modeler.get('elementRegistry');
-    const modeling = modeler.get('modeling');
     const moddle = modeler.get('moddle');
-    
-    // Find or create the MaterialStates DataObjectReference (content-based).
-    const allElements = elementRegistry.getAll();
-    let statesDataObj = findMaterialStatesContainer(allElements);
+    const caseElement = createCase(moddle, caseName);
 
-    if (!statesDataObj) {
-      // Create new MaterialStates DataObjectReference if it doesn't exist
-      const canvas = modeler.get('canvas');
-      const rootElement = canvas.getRootElement();
-      const process = rootElement.businessObject;
-
-      const dataObject = moddle.create('bpmn:DataObject', { id: `DataObject_${Date.now()}` });
-      const dataObjectRef = moddle.create('bpmn:DataObjectReference', {
-        id: `DataObjectReference_${Date.now()}`,
-        name: 'MaterialStates',
-        dataObjectRef: dataObject
-      });
-
-      const extensionElements = moddle.create('bpmn:ExtensionElements');
-      extensionElements.values = [];
-      dataObjectRef.extensionElements = extensionElements;
-
-      if (!process.flowElements) {
-        process.flowElements = [];
-      }
-      process.flowElements.push(dataObjectRef);
-
-      statesDataObj = modeling.createShape(
-        { type: 'bpmn:DataObjectReference', businessObject: dataObjectRef },
-        { x: 100, y: 100 },
-        rootElement
-      );
+    // Add to the data object that already groups its states in Cases. States
+    // stored directly in a data object are not mixed with Cases (only the
+    // Cases of such a data object are read), so a new one is made then.
+    const host = findAllMaterialStatesContainers(modeler.get('elementRegistry').getAll())
+      .find((el: any) => el.businessObject.extensionElements.values.some(isCaseElement));
+    if (host) {
+      const extensionElements = host.businessObject.extensionElements;
+      extensionElements.values.push(caseElement);
+      modeler.get('modeling').updateProperties(host, { extensionElements });
+    } else {
+      createStatesDataObject(`${caseName} MaterialStates`, [caseElement]);
     }
+  };
 
-    // Create Case element with CaseName and empty states
-    const bo = statesDataObj.businessObject;
-    if (!bo.extensionElements) {
-      bo.extensionElements = moddle.create('bpmn:ExtensionElements');
-      bo.extensionElements.values = [];
-    }
+  const isCaseElement = (v: any): boolean => v.$type === 'Case' || v.$type === 'dexpi:Case';
 
-    const caseElement = moddle.create('dexpi:Case');
-    const caseNameElement = moddle.create('dexpi:CaseName');
-    caseNameElement.$body = caseName;
-    
-    caseElement.$children = [caseNameElement];
-    
-    bo.extensionElements.values.push(caseElement);
-
-    // Update the model
-    modeling.updateProperties(statesDataObj, {
-      extensionElements: bo.extensionElements
-    });
-
-    // Reload data to show new case
-    loadMaterialData();
+  /** Create a data object that holds material states. */
+  const createStatesDataObject = (name: string, values: any[]) => {
+    const modeling = modeler.get('modeling');
+    const extensionElements = modeler.get('moddle').create('bpmn:ExtensionElements', { values });
+    const shape = modeler.get('elementFactory').createShape({ type: 'bpmn:DataObjectReference' });
+    modeling.createShape(shape, { x: 100, y: 200 }, modeler.get('canvas').getRootElement());
+    modeling.updateProperties(shape, { name, extensionElements });
   };
 
   const editCase = (currentName: string) => {
@@ -790,13 +703,7 @@ export const MaterialLibraryPanel: React.FC<MaterialLibraryPanelProps> = ({
     const statesDataObj = stateContainers.find((el: any) => {
       const values = el.businessObject?.extensionElements?.values ?? [];
       // Case-wrapped form: look for a Case whose CaseName matches.
-      const hasMatchingCase = values.some((v: any) => {
-        if (v.$type !== 'Case' && v.$type !== 'dexpi:Case') return false;
-        const nameEl = v.$children?.find((c: any) =>
-          c.$type === 'CaseName' || c.$type === 'dexpi:CaseName'
-        );
-        return nameEl?.$body === currentName;
-      });
+      const hasMatchingCase = values.some((v: any) => isCaseElement(v) && caseNameOf(v) === currentName);
       if (hasMatchingCase) return true;
       // Legacy form: standalone CaseName sibling with matching body.
       const standaloneName = values.find((v: any) =>
@@ -815,27 +722,11 @@ export const MaterialLibraryPanel: React.FC<MaterialLibraryPanelProps> = ({
       
       if (hasCaseElements) {
         // NEW STRUCTURE: Find and update Case element
-        const caseElement = extValues.find((v: any) => {
-          if (v.$type === 'Case' || v.$type === 'dexpi:Case') {
-            const caseNameElement = v.$children?.find((c: any) => c.$type === 'CaseName' || c.$type === 'dexpi:CaseName');
-            return caseNameElement?.$body === currentName;
-          }
-          return false;
-        });
+        const caseElement = extValues.find((v: any) => isCaseElement(v) && caseNameOf(v) === currentName);
 
         if (caseElement) {
-          const caseNameElement = caseElement.$children?.find((c: any) => c.$type === 'CaseName' || c.$type === 'dexpi:CaseName');
-          if (caseNameElement) {
-            caseNameElement.$body = newName;
-            
-            modeling.updateProperties(statesDataObj, {
-              extensionElements: bo.extensionElements
-            });
-            
-            setTimeout(() => {
-              loadMaterialData();
-            }, 50);
-          }
+          renameCase(caseElement, newName);
+          modeling.updateProperties(statesDataObj, { extensionElements: bo.extensionElements });
         }
       } else {
         // LEGACY STRUCTURE: Find or create standalone CaseName element
@@ -863,27 +754,47 @@ export const MaterialLibraryPanel: React.FC<MaterialLibraryPanelProps> = ({
   };
 
   const saveState = (state: MaterialState) => {
-    const updatedStates = editingState && states.find(s => s.uid === editingState.uid)
-      ? states.map(s => s.uid === state.uid ? state : s)
-      : [...states, state];
-    
-    setStates(updatedStates);
-    saveMaterialData(templates, components, updatedStates);
+    const moddle = modeler.get('moddle');
+    const elements = modeler.get('elementRegistry').getAll();
+    const containers = findAllMaterialStatesContainers(elements);
+    let host = updateMaterialState(moddle, elements, state);
+    if (!host && containers.length > 0) {
+      host = containers[containers.length - 1];
+      addMaterialState(moddle, host.businessObject.extensionElements, state);
+    }
+    if (host) {
+      modeler.get('modeling').updateProperties(host, {
+        extensionElements: host.businessObject.extensionElements,
+      });
+    } else {
+      const extensionElements = moddle.create('bpmn:ExtensionElements', { values: [] });
+      addMaterialState(moddle, extensionElements, state);
+      createStatesDataObject('MaterialStates', extensionElements.values);
+    }
     setEditingState(null);
   };
 
   const deleteState = (uid: string) => {
-    if (confirm('Delete this state?')) {
-      const updatedStates = states.filter(s => s.uid !== uid);
-      setStates(updatedStates);
-      saveMaterialData(templates, components, updatedStates);
+    if (!confirm('Delete this state?')) return;
+    const modeling = modeler.get('modeling');
+    const elements = modeler.get('elementRegistry').getAll();
+    const host = removeMaterialState(elements, uid);
+    if (!host) return;
+    // Streams must not keep pointing at a state that is gone.
+    for (const stream of streamsUsingState(elements, uid)) {
+      setReference(modeler.get('moddle'), streamOf(stream), 'MaterialStateReference', '');
+      modeling.updateProperties(stream, { extensionElements: stream.businessObject.extensionElements });
     }
+    modeling.updateProperties(host, { extensionElements: host.businessObject.extensionElements });
   };
 
+  /**
+   * Write templates and components back. Material states are not touched here:
+   * they are saved one at a time by saveState / deleteState.
+   */
   const saveMaterialData = (
     updatedTemplates: MaterialTemplate[],
-    updatedComponents: MaterialComponent[],
-    _updatedStates: MaterialState[]
+    updatedComponents: MaterialComponent[]
   ) => {
     const modeling = modeler.get('modeling');
     const moddle = modeler.get('moddle');
@@ -1104,121 +1015,11 @@ export const MaterialLibraryPanel: React.FC<MaterialLibraryPanelProps> = ({
       values.push(componentElement);
     });
 
-    extensionElements.values = values;
+    // Keep whatever else the data object holds, such as material states.
+    const others = (extensionElements.values ?? []).filter((v: any) =>
+      !/^(dexpi:)?Material(Template|Component)$/i.test(v.$type));
+    extensionElements.values = [...values, ...others];
     modeling.updateProperties(templatesDataObj, { extensionElements });
-
-    // Find or create MaterialStates DataObjectReference (content-based).
-    let statesDataObj = findMaterialStatesContainer(elementRegistry.getAll());
-
-    if (!statesDataObj) {
-      const dataObject = elementFactory.createShape({ type: 'bpmn:DataObjectReference' });
-      modeling.createShape(dataObject, { x: 100, y: 200 }, modeler.get('canvas').getRootElement());
-      statesDataObj = dataObject;
-      modeling.updateProperties(statesDataObj, { name: 'MaterialStates' });
-    }
-
-    // Update states extensionElements with Case structure
-    let statesExtensionElements = statesDataObj.businessObject.extensionElements;
-    if (!statesExtensionElements) {
-      statesExtensionElements = moddle.create('bpmn:ExtensionElements');
-    }
-
-    // Group states by case name (from stateGroups state variable)
-    const caseElements: any[] = [];
-    Object.entries(stateGroups).forEach(([caseName, statesInCase]) => {
-      const caseElement = moddle.create('dexpi:Case');
-      const caseNameElement = moddle.create('dexpi:CaseName');
-      caseNameElement.$body = caseName;
-      
-      // Same fix pattern: build canonical Data + References + Components
-      // children explicitly. The legacy code passed Identifier/Label/Description/
-      // Flow/TemplateReference/StreamReference as named props to moddle.create,
-      // which (per the moddle MaterialState definition declaring none of those
-      // as attrs) silently produced XML attributes the transformer can't read.
-      const buildQVComponents = (
-        property: string,
-        value: string,
-        unit?: string,
-        unitEnum?: string,
-      ): unknown => {
-        // Value + Unit in the canonical nested PhysicalQuantity carrier.
-        const qvData: unknown[] = [
-          buildCanonicalScalarValue(moddle, value, unit),
-          buildDataChild('DisplayText', unit ? `${value} ${unit}` : value),
-        ];
-        // `unitEnum` carries the authored quantity choice for a custom unit;
-        // emitted only when set (resolved units need no quantity attribute).
-        const componentsProps: Record<string, unknown> = {
-          property,
-          objects: [
-            moddle.create('dexpi:Object', {
-              type: 'Core/QualifiedValue',
-              data: qvData,
-            }),
-          ],
-        };
-        if (unitEnum) componentsProps.unitEnum = unitEnum;
-        return moddle.create('dexpi:Components', componentsProps);
-      };
-
-      const materialStates = (statesInCase as MaterialState[]).map(state => {
-        const dataChildren: unknown[] = [];
-        if (state.identifier) dataChildren.push(buildDataChild('Identifier', state.identifier));
-        if (state.label) dataChildren.push(buildDataChild('Label', state.label));
-        if (state.description) dataChildren.push(buildDataChild('Description', state.description));
-
-        const componentsChildren: unknown[] = [];
-        // Generic scalar QualifiedValue properties. Each entry round-trips
-        // one <dexpi:components property="X"><dexpi:object type="Core/QualifiedValue">
-        // child — no property name is special-cased.
-        for (const s of state.flow?.scalars ?? []) {
-          if (s.value === undefined || s.value === null || s.value === '') continue;
-          componentsChildren.push(
-            buildQVComponents(s.property, String(s.value), s.unit ?? '', s.unitEnum),
-          );
-        }
-        // Composition: nested Components carrier with a Core/QualifiedValue
-        // Object whose Value holds a PhysicalQuantityVector — the Unit plus one
-        // <Data property="Values"> per fraction (canonical DEXPI vector shape,
-        // mirroring the fixture). The unit is the authored fraction unit; when
-        // absent it is omitted (fail-closed) rather than defaulted to a token
-        // that resolves to no PercentageUnit literal.
-        if (state.flow?.composition && state.flow.composition.fractions.length > 0) {
-          const fractionValues = state.flow.composition.fractions.map(f => String(f.value));
-          const vectorUnit = state.flow.composition.fractions[0]?.unit || undefined;
-          componentsChildren.push(moddle.create('dexpi:Components', {
-            property: 'Composition',
-            objects: [
-              moddle.create('dexpi:Object', {
-                type: 'Core/QualifiedValue',
-                data: [buildCanonicalVectorValue(moddle, fractionValues, vectorUnit)],
-              }),
-            ],
-          }));
-        }
-
-        // Process.xml declares no ReferenceProperty on MaterialState (its
-        // only outgoing reference is `State` to MaterialStateType, handled
-        // elsewhere). MaterialTemplateReference and StreamReference are
-        // emitted by the canonical owners (Stream side); writing them on
-        // the MaterialState BPMN block would be a wrong-host emit the
-        // transformer correctly ignores. No children to emit here.
-        const referencesChildren: unknown[] = [];
-
-        const moddleProps: Record<string, unknown> = { uid: state.uid };
-        if (dataChildren.length > 0) moddleProps.data = dataChildren;
-        if (componentsChildren.length > 0) moddleProps.components = componentsChildren;
-        if (referencesChildren.length > 0) moddleProps.references = referencesChildren;
-
-        return moddle.create('dexpi:MaterialState', moddleProps);
-      });
-      
-      caseElement.$children = [caseNameElement, ...materialStates];
-      caseElements.push(caseElement);
-    });
-
-    statesExtensionElements.values = caseElements;
-    modeling.updateProperties(statesDataObj, { extensionElements: statesExtensionElements });
   };
 
   return (
