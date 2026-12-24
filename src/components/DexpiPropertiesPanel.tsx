@@ -5,35 +5,8 @@ import { DexpiProcessClassRegistry } from '../transformer/DexpiProcessClassRegis
 import { findAllMaterialStatesContainers } from '../utils/materialContainers';
 import { buildCanonicalScalarValue, readCanonicalScalar } from '../dexpi/moddle/qualifiedValue';
 import { modelRegistry } from '../dexpi/modelSources';
+import { RequiredField } from './RequiredField';
 import type { DexpiVersion } from '../transformer/dexpiVersions';
-
-/**
- * Look up whether a property is required (lower>=1) on a class via the
- * registry, and resolve where the requirement came from (DEXPI vs a loaded
- * Profile). Returns null when the property is optional or the class isn't
- * in the registry. Used by the attribute editors to lock the
- * "Required in generated Profile" checkbox in the bottom-right cell of
- * the four-quadrant rule:
- *   user box ☐ + DEXPI/Profile lower>=1 → cannot be unset; Profiles
- *                                          narrow but never loosen.
- */
-type RequiredSource = { source: 'dexpi' | 'profile'; sourceName: string };
-function lookupRequiredSource(
-  registry: DexpiProcessClassRegistry,
-  className: string,
-  propName: string,
-): RequiredSource | null {
-  if (!registry.isValidClass(className)) return null;
-  const props = registry.getProperties(className);
-  const prop = props.find(p => p.name === propName);
-  if (!prop || prop.lower < 1) return null;
-  const declaringClass = registry.getClass(prop.declaredOn);
-  const src = declaringClass?.sourceFile ?? '';
-  if (src === 'Process.xml' || src === 'Core.xml') {
-    return { source: 'dexpi', sourceName: src.replace(/\.xml$/, '') };
-  }
-  return { source: 'profile', sourceName: src || '(unknown profile)' };
-}
 
 /**
  * Properties the transformer auto-emits without the user needing to
@@ -1867,6 +1840,7 @@ export const DexpiPropertiesPanel: React.FC<DexpiPropertiesPanelProps> = ({ elem
           element={element}
           modeler={modeler}
           registry={augmentedRegistry}
+          dexpiVersion={dexpiVersion}
           className={dexpiType || 'ProcessStep'}
         />
       )}
@@ -1879,8 +1853,9 @@ const ProcessStepAttributesSection: React.FC<{
   element: any;
   modeler: any;
   registry: DexpiProcessClassRegistry | null;
+  dexpiVersion?: DexpiVersion;
   className: string;
-}> = ({ element, modeler, registry, className }) => {
+}> = ({ element, modeler, registry, dexpiVersion, className }) => {
   const [attributes, setAttributes] = React.useState<any[]>([]);
 
   React.useEffect(() => {
@@ -2100,44 +2075,14 @@ const ProcessStepAttributesSection: React.FC<{
             </select>
           </label>
 
-          {(() => {
-            // Lock the box when the property is already required (lower>=1)
-            // by DEXPI or a loaded Profile — Profiles narrow but never
-            // loosen, so the user cannot un-require it via this UI.
-            const lock = attr.name && registry
-              ? lookupRequiredSource(registry, className, attr.name)
-              : null;
-            const lockedOn = lock !== null;
-            return (
-              <>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '6px' }}>
-                  <input
-                    type="checkbox"
-                    checked={lockedOn ? true : !!attr.required}
-                    disabled={lockedOn}
-                    onChange={(e) => updateAttribute(index, { required: e.target.checked || undefined })}
-                  />
-                  <span style={lockedOn ? { color: 'var(--ink-2)' } : undefined}>
-                    Required in generated Profile
-                  </span>
-                </label>
-                {lockedOn && (
-                  <div style={{ fontSize: '0.75rem', color: 'var(--ink-2)', marginTop: '2px', marginLeft: '22px' }}>
-                    {lock!.source === 'dexpi'
-                      ? `Required by DEXPI (${lock!.sourceName}) — Profiles narrow but never loosen, so this cannot be unset.`
-                      : `Required by loaded Profile "${lock!.sourceName}" — to override, regenerate without that Profile loaded.`}
-                  </div>
-                )}
-                {!lockedOn && attr.required && (
-                  <div style={{ fontSize: '0.75rem', color: 'var(--ink-2)', marginTop: '2px', marginLeft: '22px' }}>
-                    The Profile generator will narrow this property's lower bound to 1
-                    for the wrapping class. DEXPI's lower=0 default is overridden — on
-                    reload, the loaded Profile takes precedence.
-                  </div>
-                )}
-              </>
-            );
-          })()}
+          <RequiredField
+            registry={registry}
+            dexpiVersion={dexpiVersion}
+            className={className}
+            attributeName={attr.name}
+            required={!!attr.required}
+            onChange={(required) => updateAttribute(index, { required })}
+          />
         </Fold>
       ))}
     </div>
@@ -3565,41 +3510,14 @@ export const StreamPropertiesPanel: React.FC<StreamPropertiesPanelProps> = ({ el
               </select>
             </label>
 
-            {(() => {
-              const lock = attr.name && augmentedRegistry
-                ? lookupRequiredSource(augmentedRegistry, streamClassName, attr.name)
-                : null;
-              const lockedOn = lock !== null;
-              return (
-                <>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '6px' }}>
-                    <input
-                      type="checkbox"
-                      checked={lockedOn ? true : !!attr.required}
-                      disabled={lockedOn}
-                      onChange={(e) => updateAttribute(index, { required: e.target.checked || undefined })}
-                    />
-                    <span style={lockedOn ? { color: 'var(--ink-2)' } : undefined}>
-                      Required in generated Profile
-                    </span>
-                  </label>
-                  {lockedOn && (
-                    <div style={{ fontSize: '0.75rem', color: 'var(--ink-2)', marginTop: '2px', marginLeft: '22px' }}>
-                      {lock!.source === 'dexpi'
-                        ? `Required by DEXPI (${lock!.sourceName}) on ${streamClassName} — Profiles narrow but never loosen, so this cannot be unset.`
-                        : `Required by loaded Profile "${lock!.sourceName}" on ${streamClassName} — to override, regenerate without that Profile loaded.`}
-                    </div>
-                  )}
-                  {!lockedOn && attr.required && (
-                    <div style={{ fontSize: '0.75rem', color: 'var(--ink-2)', marginTop: '2px', marginLeft: '22px' }}>
-                      The Profile generator will narrow this property's lower bound
-                      to 1 for the Stream's class. DEXPI's lower=0 default is
-                      overridden — on reload, the loaded Profile takes precedence.
-                    </div>
-                  )}
-                </>
-              );
-            })()}
+            <RequiredField
+              registry={augmentedRegistry}
+              dexpiVersion={dexpiVersion}
+              className={streamClassName}
+              attributeName={attr.name}
+              required={!!attr.required}
+              onChange={(required) => updateAttribute(index, { required })}
+            />
           </Fold>
         ))}
       </div>

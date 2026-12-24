@@ -176,6 +176,7 @@ select option { background: var(--surface); color: var(--ink); }
 .port-header::-webkit-details-marker { display: none; }
 .port-header:hover { background: var(--surface-2); }
 .port-header strong { font-weight: 600; overflow-wrap: anywhere; }
+.field-note { margin: 10px 0 0; color: var(--ink-2); font-size: 13px; }
 .port-note { flex: 1; min-width: 0; color: var(--ink-2); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .port-header .btn-remove { margin-left: auto; font-size: 18px; color: var(--ink-2); }
 .port-body { padding: 0 12px 12px; }
