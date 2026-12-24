@@ -6,9 +6,10 @@ import DexpiRenderer from './renderer/DexpiRenderer';
 import DexpiRules from './rules/DexpiRules';
 import PortBehavior from './behavior/PortBehavior';
 import AutoTypeBehavior from './behavior/AutoTypeBehavior';
+import PasteIdentityBehavior from './behavior/PasteIdentityBehavior';
 
 export default {
-  __init__: ['dexpiPaletteProvider', 'dexpiSubsetFilter', 'dexpiPaletteLabels', 'dexpiRenderer', 'dexpiRules', 'portBehavior', 'autoTypeBehavior', 'stepFigureOverlays'],
+  __init__: ['dexpiPaletteProvider', 'dexpiSubsetFilter', 'dexpiPaletteLabels', 'dexpiRenderer', 'dexpiRules', 'portBehavior', 'autoTypeBehavior', 'pasteIdentityBehavior', 'stepFigureOverlays'],
   dexpiPaletteProvider: ['type', DexpiPaletteProvider],
   dexpiSubsetFilter: ['type', DexpiSubsetFilter],
   dexpiPaletteLabels: ['type', DexpiPaletteLabels],
@@ -16,5 +17,6 @@ export default {
   dexpiRenderer: ['type', DexpiRenderer],
   dexpiRules: ['type', DexpiRules],
   portBehavior: ['type', PortBehavior],
-  autoTypeBehavior: ['type', AutoTypeBehavior]
+  autoTypeBehavior: ['type', AutoTypeBehavior],
+  pasteIdentityBehavior: ['type', PasteIdentityBehavior]
 };

@@ -1522,11 +1522,12 @@ export async function executeNeo4jQueries(
 export async function exportToNeo4j(
   dexpiXml: string,
   config: Neo4jConfig,
-  onProgress?: (current: number, total: number) => void
+  onProgress?: (current: number, total: number) => void,
+  options: GenerateCypherOptions = {}
 ): Promise<{ success: boolean; message: string }> {
   try {
     const data = parseDexpiXml(dexpiXml);
-    const queries = generateCypherQueries(data);
+    const queries = generateCypherQueries(data, options);
     const result = await executeNeo4jQueries(config, queries, onProgress);
     return result;
   } catch (error: unknown) {

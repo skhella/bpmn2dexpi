@@ -5,7 +5,7 @@ import type { DexpiVersion } from '../transformer/dexpiVersions';
 import { modelRegistry } from '../dexpi/modelSources';
 import type { MaterialComponent, MaterialComponentProperty } from '../dexpi/moddle/materials';
 import { buildCanonicalScalarValue } from '../dexpi/moddle/qualifiedValue';
-import { findMaterialStatesContainer } from '../utils/materialContainers';
+import { updateMaterialState, updateMaterialTemplate } from '../utils/materialStore';
 import { QuantityPicker } from './QuantityPicker';
 
 /**
@@ -606,61 +606,18 @@ export const MaterialEditorPanel: React.FC<MaterialEditorPanelProps> = ({
       return;
     }
 
-    const modeling = modeler.get('modeling');
-    const elementRegistry = modeler.get('elementRegistry');
-    const allElements = elementRegistry.filter((el: any) => el.type === 'bpmn:DataObjectReference');
-    const materialStatesElement = findMaterialStatesContainer(allElements);
-    if (!materialStatesElement) {
-      alert('MaterialStates element not found');
+    const moddle = modeler.get('moddle');
+    const elements = modeler.get('elementRegistry').getAll();
+    const host = item.type === 'template'
+      ? updateMaterialTemplate(moddle, elements, edited)
+      : updateMaterialState(moddle, elements, edited);
+    if (!host) {
+      alert(`${edited.label || edited.uid} was not found in the diagram, so nothing was saved.`);
       return;
     }
-    const extensionElements = materialStatesElement.businessObject.extensionElements;
-    if (!extensionElements) {
-      alert('No extension elements found');
-      return;
-    }
-
-    if (item.type === 'template') {
-      const templates = extensionElements.get('values').filter((v: any) => v.$type === 'dexpi:MaterialTemplate');
-      const template = templates.find((t: any) => t.uid === edited.uid);
-      if (template) {
-        template.identifier = edited.identifier;
-        template.label = edited.label;
-        template.description = edited.description;
-        template.numberOfPhases = edited.numberOfPhases;
-        modeling.updateProperties(materialStatesElement, { extensionElements });
-      }
-    } else if (item.type === 'state') {
-      const cases = extensionElements.get('values').filter((v: any) => v.$type === 'dexpi:Case');
-      let found = false;
-      for (const caseEl of cases) {
-        if (caseEl.materialStates) {
-          const state = caseEl.materialStates.find((s: any) => s.uid === edited.uid);
-          if (state) {
-            state.identifier = edited.identifier;
-            state.label = edited.label;
-            state.description = edited.description;
-            if (!state.flow) state.flow = {};
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            state.flow.scalars = (edited.flow?.scalars ?? []).filter((s: any) =>
-              s && s.property && s.value !== '' && s.value !== undefined && s.value !== null
-            );
-            if (edited.flow?.composition?.fractions) {
-              if (!state.flow.composition) state.flow.composition = {};
-              state.flow.composition.fractions = edited.flow.composition.fractions.map((f: any) => ({
-                componentReference: f.componentReference,
-                value: f.value,
-              }));
-            }
-            found = true;
-            break;
-          }
-        }
-      }
-      if (found) {
-        modeling.updateProperties(materialStatesElement, { extensionElements });
-      }
-    }
+    modeler.get('modeling').updateProperties(host, {
+      extensionElements: host.businessObject.extensionElements,
+    });
 
     onClose();
   };
