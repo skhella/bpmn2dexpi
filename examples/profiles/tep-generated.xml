@@ -123,4 +123,9 @@
       <ClassReference type="Core/QualifiedValue"/>
     </CompositionProperty>
   </ClassExtension>
+  <ClassExtension name="StreamExtension" baseType="Process/Process.Stream">
+    <CompositionProperty name="ProductionRateGH" lower="0" upper="1" isOrdered="false">
+      <ClassReference type="Core/QualifiedValue"/>
+    </CompositionProperty>
+  </ClassExtension>
 </Model>
