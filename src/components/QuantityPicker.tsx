@@ -70,7 +70,7 @@ export const QuantityPicker: React.FC<QuantityPickerProps> = ({
   const boundRef = propName ? registry.getUnitEnumRefForProperty(className, propName) : null;
   if (boundRef) {
     return (
-      <div style={{ fontSize: '0.8em', color: '#555', marginTop: '3px' }}>
+      <div style={{ fontSize: '0.8em', color: 'var(--ink-2)', marginTop: '3px' }}>
         Custom unit <code>{token}</code> → added to{' '}
         <code>{bareEnumName(boundRef)}</code> (the quantity{' '}
         <code>{propName || 'this property'}</code> is bound to in the schema).
@@ -87,7 +87,7 @@ export const QuantityPicker: React.FC<QuantityPickerProps> = ({
   return (
     <div style={{ marginTop: '3px' }}>
       <label style={{ fontSize: '0.8em', display: 'flex', flexDirection: 'column' }}>
-        <span style={{ color: '#666' }}>Quantity (unit enum) *</span>
+        <span style={{ color: 'var(--ink-2)' }}>Quantity (unit enum) *</span>
         <select
           value={selectValue}
           onChange={(e) => {
@@ -112,7 +112,7 @@ export const QuantityPicker: React.FC<QuantityPickerProps> = ({
         />
       )}
       {(unitEnum == null || unitEnum === '') && (
-        <div style={{ fontSize: '0.78em', color: '#a60', marginTop: '2px' }}>
+        <div style={{ fontSize: '0.78em', color: 'var(--warn-ink)', marginTop: '2px' }}>
           ⚠ No quantity chosen — <code>{token}</code> can't be placed on a
           standard unit enum, so it stays a strict-mode finding (the value is
           still exported).

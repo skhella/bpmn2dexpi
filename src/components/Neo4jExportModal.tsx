@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import type { Neo4jConfig } from '../utils/neo4jExporter';
+import { Dialog } from '../ui/Dialog';
 import './Neo4jExportModal.css';
 
 interface Neo4jExportModalProps {
@@ -78,14 +79,18 @@ export const Neo4jExportModal: React.FC<Neo4jExportModalProps> = ({
   };
 
   return (
-    <div className="neo4j-modal-overlay" onClick={onClose}>
-      <div className="neo4j-modal" onClick={e => e.stopPropagation()}>
-        <div className="neo4j-modal-header">
-          <h2>Export to Neo4j</h2>
-          <button className="neo4j-modal-close" onClick={onClose}>×</button>
-        </div>
-        
-        <div className="neo4j-modal-body">
+    <Dialog
+      title="Export to Neo4j"
+      titleId="neo4j-dialog-title"
+      onClose={onClose}
+      width={600}
+      footer={<>
+        <button className="btn" onClick={onClose} disabled={isExporting}>Cancel</button>
+        <button className="btn btn-primary" onClick={handleExport} disabled={isExporting || !config.password}>
+          {isExporting ? 'Exporting...' : 'Export to Neo4j'}
+        </button>
+      </>}
+    >
           <div className="neo4j-form-group">
             <label htmlFor="neo4j-uri">Connection URI</label>
             <input
@@ -188,25 +193,6 @@ export const Neo4jExportModal: React.FC<Neo4jExportModalProps> = ({
               <li><strong>HAS_MATERIAL_STATE</strong> relationships for streams</li>
             </ul>
           </div>
-        </div>
-        
-        <div className="neo4j-modal-footer">
-          <button 
-            className="btn" 
-            onClick={onClose}
-            disabled={isExporting}
-          >
-            Cancel
-          </button>
-          <button 
-            className="btn btn-primary" 
-            onClick={handleExport}
-            disabled={isExporting || !config.password}
-          >
-            {isExporting ? 'Exporting...' : 'Export to Neo4j'}
-          </button>
-        </div>
-      </div>
-    </div>
+    </Dialog>
   );
 };

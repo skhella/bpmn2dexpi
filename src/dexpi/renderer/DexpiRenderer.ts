@@ -6,7 +6,7 @@ import { DexpiProcessClassRegistry } from '../../transformer/DexpiProcessClassRe
 import processXmlRaw from '../../../dexpi-schema-files/2.0.1/Process.xml?raw';
 
 // Build registry once at module load — synchronous, browser-safe (same approach as DexpiPropertiesPanel)
-const RENDERER_REGISTRY = DexpiProcessClassRegistry.fromXml(processXmlRaw);
+export const RENDERER_REGISTRY = DexpiProcessClassRegistry.fromXml(processXmlRaw);
 
 const HIGH_PRIORITY = 1500;
 
@@ -47,6 +47,10 @@ export default class DexpiRenderer extends BaseRenderer {
 
     // Apply color based on DEXPI type
     this.applyDexpiTypeColor(shape, element);
+
+    // Class hooks for the colour themes (see src/ui/themes.css)
+    if (element.type === 'bpmn:StartEvent') svgClasses(shape).add('dexpi-source');
+    if (element.type === 'bpmn:EndEvent') svgClasses(shape).add('dexpi-sink');
 
     // Remove any existing port overlays before redrawing (handles toggle off→on→off)
     const existingPorts = parentNode.querySelectorAll('.dexpi-port');
@@ -695,9 +699,10 @@ export default class DexpiRenderer extends BaseRenderer {
 
     if (fillColor && strokeColor) {
       // The shape itself IS the rect element for tasks; for subprocess
-      // markers etc. dig down. Apply via attribute AND inline style so we
-      // beat any later CSS override (bpmn-js stylesheets occasionally win
-      // by specificity).
+      // markers etc. dig down. Apply via attribute AND inline style: the
+      // inline style beats the bpmn-js stylesheets and is what an exported
+      // SVG carries. It is not marked important, so that the on-screen
+      // colour themes can recolour the step through the class below.
       const rect = (shape.tagName === 'rect' || shape.tagName === 'RECT')
         ? shape
         : (shape.querySelector('rect') || shape.querySelector('path'));
@@ -706,8 +711,9 @@ export default class DexpiRenderer extends BaseRenderer {
           'fill': fillColor,
           'stroke': strokeColor,
           'stroke-width': '2',
-          'style': `fill: ${fillColor} !important; stroke: ${strokeColor} !important; stroke-width: 2px !important;`,
+          'style': `fill: ${fillColor}; stroke: ${strokeColor}; stroke-width: 2px;`,
         });
+        svgClasses(rect).add(isInstrumentation ? 'dexpi-instrument' : 'dexpi-step');
       }
 
       // Ensure text is rendered on top by moving it to the end

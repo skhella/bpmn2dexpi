@@ -38,7 +38,7 @@
  * generated file by hand — a header comment on the output reminds them.
  */
 
-import type { DexpiProcessClassRegistry } from './DexpiProcessClassRegistry';
+import { importPrefix, type DexpiProcessClassRegistry, type DexpiProperty } from './DexpiProcessClassRegistry';
 import {
   validateEmittedDexpiXml,
   validateBpmnExtensionElements,
@@ -139,6 +139,11 @@ interface GeneratedProperty {
    * properly-bound measurement. Never inferred from the property's name.
    */
   boundUnitEnum?: string;
+  /**
+   * Set when the loaded models already declare the property as optional and
+   * the user requires it: that declaration, repeated with lower=1.
+   */
+  narrows?: DexpiProperty;
 }
 
 interface GeneratedClass {
@@ -332,10 +337,11 @@ export function generateProfileFromDexpiXml(
   if (bpmnXml) {
     const requiredFlags = collectRequiredFlagsFromBpmn(bpmnXml, generatorWarnings);
     if (requiredFlags.size > 0) {
-      applyRequiredFlagsToCardinalities(
+      applyRequiredFlags(
         requiredFlags,
+        accumulated,
         inferredCardinalities,
-        registry,
+        workingRegistry,
         generatorWarnings,
       );
     }
@@ -781,6 +787,9 @@ interface AccumulatedClass {
   /** User-chosen supertype from a Custom-typed BPMN annotation. Wins over
    *  the registry-derived supertype when the renderer emits the class. */
   customSuperType?: string;
+  /** Those of `properties` that the loaded models declare as optional and the
+   *  user requires, with the declaration they narrow. */
+  narrowed?: Map<string, DexpiProperty>;
 }
 
 function ensureAccumulatedClass(
@@ -967,19 +976,21 @@ function collectRequiredFlagsFromBpmn(
 }
 
 /**
- * Apply user-asserted required flags to the inferred cardinalities map.
+ * Apply user-asserted required flags to what the Profile is about to declare.
  * Narrow-only enforcement (Profiles can tighten DEXPI but never loosen it):
  *
- *   • Property in registry with declared lower=0 → narrow to lower=1.
- *     Emit a one-line warning so reviewers can audit the deviation.
- *   • Property in registry with declared lower≥1 → no-op.
- *     DEXPI already requires the property; nothing to override. No warning.
- *   • Property NOT in registry (custom property) → set lower=1 outright.
- *     Custom properties have no DEXPI-side default, so this is the only
- *     signal the generator has about required-cardinality intent.
+ *   • Property the Profile adds anyway (custom property) → lower=1.
+ *   • Property the class declares or inherits with lower=0 → the Profile
+ *     repeats that declaration on the flagged class with lower=1. Emit a
+ *     one-line warning so reviewers can audit the deviation.
+ *   • Property already declared with lower≥1 → no-op, nothing to override.
+ *
+ * `registry` is the generator's final working registry, which also knows the
+ * custom classes and therefore what they inherit.
  */
-function applyRequiredFlagsToCardinalities(
+function applyRequiredFlags(
   requiredFlags: Map<string, Set<string>>,
+  accumulated: Map<string, AccumulatedClass>,
   cardinalities: Map<string, { lower: number; upper: number | null }>,
   registry: DexpiProcessClassRegistry,
   warnings: string[],
@@ -987,21 +998,21 @@ function applyRequiredFlagsToCardinalities(
   for (const [className, propNames] of requiredFlags) {
     const declaredProps = registry.getProperties(className);
     for (const propName of propNames) {
-      const declared = declaredProps.find(p => p.name === propName);
-      const declaredLower = declared?.lower; // undefined when property is custom
-      if (declaredLower !== undefined && declaredLower >= 1) continue; // already required by DEXPI
       const key = `${className}.${propName}`;
-      const existing = cardinalities.get(key);
-      const upper = existing?.upper ?? 1;
-      cardinalities.set(key, { lower: 1, upper });
-      if (declaredLower === 0) {
-        warnings.push(
-          `Required-flag override: ${className}.${propName} narrows DEXPI's declared ` +
-          `lower=0 to lower=1 in the generated Profile. Profile-on-reload resolution ` +
-          `rule: profile narrows DEXPI.`
-        );
+      if (accumulated.get(className)?.properties.has(propName)) {
+        cardinalities.set(key, { lower: 1, upper: cardinalities.get(key)?.upper ?? 1 });
+        continue;
       }
-      // declaredLower === undefined: custom property; no DEXPI to narrow, no warning.
+      const declared = declaredProps.find(p => p.name === propName);
+      if (!declared || declared.lower >= 1) continue;
+      const cls = ensureAccumulatedClass(accumulated, className);
+      cls.properties.set(propName, declared.kind);
+      (cls.narrowed ??= new Map()).set(propName, declared);
+      warnings.push(
+        `Required-flag override: ${key} narrows DEXPI's declared ` +
+        `lower=0 to lower=1 in the generated Profile. Profile-on-reload resolution ` +
+        `rule: profile narrows DEXPI.`
+      );
     }
   }
 }
@@ -1041,6 +1052,7 @@ function renderFromAccumulated(
         inferredUpper: card?.upper,
         inferredTargetClass: hints?.targets?.get(key),
         boundUnitEnum: bindings?.get(key),
+        narrows: cls.narrowed?.get(name),
       };
     });
     properties.sort(comparePropertyDecl);
@@ -1239,7 +1251,7 @@ function renderClassXml(cls: GeneratedClass, registry: DexpiProcessClassRegistry
     const baseType = qualifyClassRef(info, ctx);
     lines.push(`  <ClassExtension name="${escAttr(cls.name)}Extension" baseType="${escAttr(baseType)}">`);
     for (const p of cls.properties) {
-      lines.push(renderPropertyXml(p));
+      lines.push(renderPropertyXml(p, ctx));
     }
     lines.push('  </ClassExtension>');
     return lines.join('\n');
@@ -1253,13 +1265,22 @@ function renderClassXml(cls: GeneratedClass, registry: DexpiProcessClassRegistry
     : 'Core/ConceptualObject';
   lines.push(`  <ConcreteClass name="${escAttr(cls.name)}" superTypes="${escAttr(supertype)}">`);
   for (const p of cls.properties) {
-    lines.push(renderPropertyXml(p));
+    lines.push(renderPropertyXml(p, ctx));
   }
   lines.push('  </ConcreteClass>');
   return lines.join('\n');
 }
 
-function renderPropertyXml(p: GeneratedProperty): string {
+function renderPropertyXml(p: GeneratedProperty, ctx: RenderContext): string {
+  if (p.narrows) {
+    const { sourceFile, declaration } = p.narrows;
+    addImport(sourceFile, ctx);
+    const required = declaration
+      .replace(/ lower="[^"]*"/, '')
+      .replace(/^<\w+(?: name="[^"]*")?/, '$& lower="1"');
+    return `<!-- Optional in ${importPrefix(sourceFile)}, required by this profile -->\n${required}`
+      .replace(/^/gm, '    ');
+  }
   // Cardinality bounds: prefer inferred values when available, default
   // to lower=0 / upper=1 (single-valued, optional). For Tier 5 fidelity:
   // when the generator observes the property always present, infers
@@ -1346,9 +1367,14 @@ function renderPropertyXml(p: GeneratedProperty): string {
 function qualifyClassRef(info: { name: string; sourceFile: string; packageName?: string }, ctx: RenderContext): string {
   const model = info.sourceFile.replace(/\.xml$/i, '');
   if (model === 'Process' || model === 'Core') return modelQualifiedName(info);
-  const prefix = model.replace(/[^A-Za-z_0-9]/g, '_').replace(/^(?![A-Za-z_])/, '_');
-  if (!ctx.imports.has(prefix)) ctx.imports.set(prefix, info.sourceFile);
-  return `${prefix}/${info.packageName ? `${info.packageName}.` : ''}${info.name}`;
+  return `${addImport(info.sourceFile, ctx)}/${info.packageName ? `${info.packageName}.` : ''}${info.name}`;
+}
+
+/** Make sure the profile imports the model of a schema source; returns its prefix. */
+function addImport(sourceFile: string, ctx: RenderContext): string {
+  const prefix = importPrefix(sourceFile);
+  if (!ctx.imports.has(prefix)) ctx.imports.set(prefix, sourceFile);
+  return prefix;
 }
 
 /** `Model/Package.Class` for a class from Process.xml or Core.xml (import prefix = model name). */

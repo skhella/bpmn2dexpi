@@ -1041,8 +1041,8 @@ export const MaterialLibraryPanel: React.FC<MaterialLibraryPanelProps> = ({
       </div>
 
       {activeTab === 'templates' && (
-        <div className="templates-section" style={{ display: 'flex', gap: '10px', height: 'calc(100vh - 200px)' }}>
-          <div style={{ flex: selectedTemplate ? '0 0 45%' : '1', overflowY: 'auto' }}>
+        <div className="templates-section" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+          <div>
             <button onClick={addTemplate} className="btn-add">+ Add Template</button>
             <div className="material-list">
               {templates.map(template => (
@@ -1072,8 +1072,8 @@ export const MaterialLibraryPanel: React.FC<MaterialLibraryPanelProps> = ({
             </div>
           </div>
           {selectedTemplate && (
-            <div style={{ flex: '0 0 50%', overflowY: 'auto', borderLeft: '2px solid #ddd', paddingLeft: '10px' }}>
-              <div style={{ position: 'sticky', top: 0, background: 'white', paddingBottom: '10px', borderBottom: '1px solid #eee', marginBottom: '10px' }}>
+            <div className="library-parts">
+              <div>
                 <h3 style={{ margin: '0 0 5px 0' }}>Components in {selectedTemplate.label}</h3>
                 <button onClick={addComponent} className="btn-add" style={{ marginTop: '5px' }}>+ Add Component</button>
               </div>
@@ -1108,7 +1108,7 @@ export const MaterialLibraryPanel: React.FC<MaterialLibraryPanelProps> = ({
                     );
                   })
                 ) : (
-                  <div style={{ padding: '20px', textAlign: 'center', color: '#999' }}>
+                  <div style={{ padding: '20px', textAlign: 'center', color: 'var(--ink-2)' }}>
                     No components in this template
                   </div>
                 )}
@@ -1399,7 +1399,7 @@ const StateEditor: React.FC<{
             <div
               key={i}
               style={{
-                border: '1px solid #ddd', padding: '0.4em', borderRadius: '4px',
+                border: '1px solid var(--line)', padding: '0.4em', borderRadius: '4px',
                 marginTop: i === 0 ? 0 : '0.3em',
               }}
             >
@@ -1479,7 +1479,7 @@ const StateEditor: React.FC<{
           </button>
         </div>
 
-        <div className="property-group" style={{ background: '#f5f5f5', padding: '12px', borderRadius: '4px' }}>
+        <div className="property-group" style={{ background: 'var(--surface-2)', padding: '12px', borderRadius: '4px' }}>
           <h5>Composition</h5>
           <label>
             Basis:
@@ -1589,7 +1589,7 @@ const StateEditor: React.FC<{
               ))}
             </div>
             {(edited.flow?.composition?.fractions || []).length > 0 && (
-              <div style={{ marginTop: '8px', fontSize: '0.85rem', color: '#666', fontWeight: 'bold' }}>
+              <div style={{ marginTop: '8px', fontSize: '0.85rem', color: 'var(--ink-2)', fontWeight: 'bold' }}>
                 Total: {(() => {
                   // Scale-aware total, mirroring the per-row annotation: a
                   // Percent-scale composition sums to ~100 and is shown as-is.
@@ -1606,7 +1606,7 @@ const StateEditor: React.FC<{
         </div>
 
         {edited.referencedByStreams && edited.referencedByStreams.length > 0 && (
-          <div className="property-group" style={{ background: '#e3f2fd', padding: '12px', borderRadius: '4px' }}>
+          <div className="property-group" style={{ background: 'var(--surface-2)', padding: '12px', borderRadius: '4px' }}>
             <h5>Used by Streams</h5>
             <div style={{ fontSize: '0.9rem' }}>
               {edited.referencedByStreams.map((stream, idx) => (

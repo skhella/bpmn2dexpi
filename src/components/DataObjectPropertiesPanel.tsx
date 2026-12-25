@@ -218,10 +218,10 @@ export const DataObjectPropertiesPanel: React.FC<DataObjectPropertiesPanelProps>
     return (
       <div className="dexpi-properties-panel">
         <h3>Data Object</h3>
-        <div style={{ fontSize: '0.85rem', color: '#444', lineHeight: 1.5, marginBottom: '12px' }}>
+        <div style={{ fontSize: '0.85rem', color: 'var(--ink-2)', lineHeight: 1.5, marginBottom: '12px' }}>
           A data object plays one of two roles, depending on how you use it:
         </div>
-        <div style={{ padding: '10px', backgroundColor: '#e8f5e9', borderRadius: '4px', fontSize: '0.85rem', color: '#2e7d32', marginBottom: '10px' }}>
+        <div style={{ padding: '10px', backgroundColor: 'var(--ok-bg)', borderRadius: '4px', fontSize: '0.85rem', color: 'var(--ok-ink)', marginBottom: '10px' }}>
           <strong>Process variable (instrumentation).</strong> Connect it
           between an instrumentation task (e.g. MeasuringProcessVariable)
           and a process step with data associations — click this shape, drag
@@ -230,7 +230,7 @@ export const DataObjectPropertiesPanel: React.FC<DataObjectPropertiesPanelProps>
           Variable editor where you pick the variable (Temperature,
           Pressure, …) and author its value.
         </div>
-        <div style={{ padding: '10px', backgroundColor: '#f3e5f5', borderRadius: '4px', fontSize: '0.85rem', color: '#6a1b9a' }}>
+        <div style={{ padding: '10px', backgroundColor: 'var(--surface-2)', borderRadius: '4px', fontSize: '0.85rem', color: 'var(--ink)' }}>
           <strong>Material / simulation library host.</strong> Left
           unconnected, it can carry MaterialTemplates and MaterialStates —
           manage those via the <strong>Materials panel</strong> in the
@@ -295,8 +295,7 @@ export const DataObjectPropertiesPanel: React.FC<DataObjectPropertiesPanelProps>
 
   return (
     <div className="dexpi-properties-panel">
-      <h3>Process Variable</h3>
-      <div style={{ padding: '8px', backgroundColor: '#e8f5e9', borderRadius: '4px', fontSize: '0.85rem', color: '#2e7d32', marginBottom: '12px' }}>
+      <div className="notice">
         Carries a <code>Core/QualifiedValue</code> on the connected ProcessStep
         {connected ? <> (<strong>{connected.className}</strong>)</> : <> — <em>no ProcessStep reachable; pick any property name and the Profile generator will declare it</em></>}.
       </div>

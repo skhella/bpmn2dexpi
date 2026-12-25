@@ -103,7 +103,7 @@ const NonQvCompositionField: React.FC<NonQvCompositionFieldProps> = ({
     <div className="form-group">
       <label title={tooltip}>{labelText}:</label>
       {innerClassName && innerDeclaredProps.length === 0 && (
-        <div style={{ fontSize: '0.8em', color: '#888' }}>
+        <div style={{ fontSize: '0.8em', color: 'var(--ink-2)' }}>
           No editable DataProperties on <code>{innerClassName}</code>.
         </div>
       )}
@@ -112,7 +112,7 @@ const NonQvCompositionField: React.FC<NonQvCompositionFieldProps> = ({
           key={recordIdx}
           style={{
             display: 'flex', gap: '6px', alignItems: 'flex-start',
-            border: '1px solid #ddd', padding: '0.4em', borderRadius: '4px',
+            border: '1px solid var(--line)', padding: '0.4em', borderRadius: '4px',
             marginTop: recordIdx === 0 ? 0 : '0.3em',
           }}
         >
@@ -124,7 +124,7 @@ const NonQvCompositionField: React.FC<NonQvCompositionFieldProps> = ({
               const innerLabel = `${innerProp.name}${innerProp.lower >= 1 ? ' *' : ''}`;
               return (
                 <label key={innerProp.name} style={{ fontSize: '0.85em', display: 'flex', flexDirection: 'column' }}>
-                  <span style={{ color: '#666' }}>{innerLabel}</span>
+                  <span style={{ color: 'var(--ink-2)' }}>{innerLabel}</span>
                   {isEnum ? (
                     <select
                       value={val}
@@ -219,7 +219,7 @@ const ScalarPropertiesEditor: React.FC<ScalarPropertiesEditorProps> = ({ edited,
     <div className="form-group">
       <label>Scalar properties:</label>
       {scalars.length === 0 && (
-        <div style={{ fontSize: '0.8em', color: '#888' }}>
+        <div style={{ fontSize: '0.8em', color: 'var(--ink-2)' }}>
           No scalar properties authored. Click "+ Add property" to add a flow
           value (e.g. MassFlow, VolumeFlow, MoleFlow).
         </div>
@@ -231,13 +231,13 @@ const ScalarPropertiesEditor: React.FC<ScalarPropertiesEditorProps> = ({ edited,
             key={i}
             style={{
               display: 'flex', gap: '6px', alignItems: 'flex-start',
-              border: '1px solid #ddd', padding: '0.4em', borderRadius: '4px',
+              border: '1px solid var(--line)', padding: '0.4em', borderRadius: '4px',
               marginTop: i === 0 ? 0 : '0.3em',
             }}
           >
             <div style={{ flex: 1, display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '4px' }}>
               <label style={{ fontSize: '0.85em', display: 'flex', flexDirection: 'column' }}>
-                <span style={{ color: '#666' }}>Property</span>
+                <span style={{ color: 'var(--ink-2)' }}>Property</span>
                 {canonical.length > 0 ? (
                   <select
                     value={isCustom && s.property ? '__custom__' : s.property}
@@ -266,7 +266,7 @@ const ScalarPropertiesEditor: React.FC<ScalarPropertiesEditorProps> = ({ edited,
                 ) : null}
               </label>
               <label style={{ fontSize: '0.85em', display: 'flex', flexDirection: 'column' }}>
-                <span style={{ color: '#666' }}>Value</span>
+                <span style={{ color: 'var(--ink-2)' }}>Value</span>
                 <input
                   type="text"
                   value={s.value}
@@ -274,7 +274,7 @@ const ScalarPropertiesEditor: React.FC<ScalarPropertiesEditorProps> = ({ edited,
                 />
               </label>
               <label style={{ fontSize: '0.85em', display: 'flex', flexDirection: 'column' }}>
-                <span style={{ color: '#666' }}>Unit</span>
+                <span style={{ color: 'var(--ink-2)' }}>Unit</span>
                 <input
                   type="text"
                   value={s.unit ?? ''}
@@ -374,7 +374,7 @@ const CompositionBasisAndDisplayPicker: React.FC<CompositionBasisAndDisplayPicke
   return (
     <div style={{ display: 'flex', gap: '10px', marginBottom: '8px' }}>
       <label style={{ flex: 1, fontSize: '0.85em', display: 'flex', flexDirection: 'column' }}>
-        <span style={{ color: '#666' }}>Basis</span>
+        <span style={{ color: 'var(--ink-2)' }}>Basis</span>
         <select
           value={isCustomBasis ? '__custom__' : currentBasis}
           onChange={(e) => {
@@ -400,7 +400,7 @@ const CompositionBasisAndDisplayPicker: React.FC<CompositionBasisAndDisplayPicke
         )}
       </label>
       <label style={{ flex: 1, fontSize: '0.85em', display: 'flex', flexDirection: 'column' }}>
-        <span style={{ color: '#666' }}>Display</span>
+        <span style={{ color: 'var(--ink-2)' }}>Display</span>
         <select
           value={currentDisplay}
           onChange={(e) => writeDisplay(e.target.value)}
@@ -624,15 +624,6 @@ export const MaterialEditorPanel: React.FC<MaterialEditorPanelProps> = ({
 
   return (
     <div className="properties-panel-content">
-      <div className="panel-header">
-        <h3>
-          {item.type === 'template' && 'Material Template'}
-          {item.type === 'component' && 'Material Component'}
-          {item.type === 'state' && 'Material State'}
-        </h3>
-        <button onClick={onClose} className="btn-close" title="Close">×</button>
-      </div>
-
       <div className="panel-body">
         {item.type === 'template' && (
           <>
@@ -736,10 +727,10 @@ export const MaterialEditorPanel: React.FC<MaterialEditorPanelProps> = ({
                   return <label>Composition ({basis} {displayLabel}):</label>;
                 })()}
                 <div style={{
-                  border: '1px solid #dee2e6',
+                  border: '1px solid var(--line)',
                   borderRadius: '4px',
                   padding: '8px',
-                  background: '#f8f9fa',
+                  background: 'var(--surface-2)',
                 }}>
                   {edited.flow.composition.fractions.map((fraction: any, index: number) => (
                     <div key={index} style={{
@@ -752,7 +743,7 @@ export const MaterialEditorPanel: React.FC<MaterialEditorPanelProps> = ({
                         style={{
                           flex: 1,
                           fontSize: '0.9em',
-                          color: '#333',
+                          color: 'var(--ink)',
                           overflow: 'hidden',
                           textOverflow: 'ellipsis',
                           whiteSpace: 'nowrap',
@@ -795,9 +786,9 @@ export const MaterialEditorPanel: React.FC<MaterialEditorPanelProps> = ({
                   <div style={{
                     marginTop: '8px',
                     paddingTop: '8px',
-                    borderTop: '1px solid #dee2e6',
+                    borderTop: '1px solid var(--line)',
                     fontSize: '0.85em',
-                    color: '#666',
+                    color: 'var(--ink-2)',
                   }}>
                     Total: {edited.flow.composition.fractions.reduce((sum: number, f: any) => sum + (parseFloat(f.value) || 0), 0).toFixed(4)}
                   </div>
@@ -809,10 +800,10 @@ export const MaterialEditorPanel: React.FC<MaterialEditorPanelProps> = ({
                 <label>Used by Streams:</label>
                 <div style={{
                   padding: '8px',
-                  background: '#e3f2fd',
+                  background: 'var(--surface-2)',
                   borderRadius: '4px',
                   fontSize: '0.9em',
-                  color: '#1976d2',
+                  color: 'var(--ink)',
                 }}>
                   {edited.referencedByStreams.join(', ')}
                 </div>
@@ -1034,7 +1025,7 @@ const ComponentSchemaDrivenForm: React.FC<ComponentSchemaDrivenFormProps> = ({ e
           as a flat string; composition-kind properties bind to properties[]
           as a QualifiedValue payload (value + unit). */}
       {declaredProps.length === 0 && (
-        <div style={{ padding: '0.5em', color: '#a44', fontSize: '0.9em' }}>
+        <div style={{ padding: '0.5em', color: 'var(--bad)', fontSize: '0.9em' }}>
           ⚠ Class <code>{className}</code> not found in the loaded schema.
         </div>
       )}
@@ -1142,7 +1133,7 @@ const ComponentSchemaDrivenForm: React.FC<ComponentSchemaDrivenFormProps> = ({ e
         <label style={{ fontWeight: 600 }}>
           Project-extension properties ({adHocRows.length})
         </label>
-        <div style={{ fontSize: '0.85em', color: '#666', marginBottom: '0.4em', fontStyle: 'italic' }}>
+        <div style={{ fontSize: '0.85em', color: 'var(--ink-2)', marginBottom: '0.4em', fontStyle: 'italic' }}>
           Properties beyond the {declaredProps.length} the schema declares for {className}.
           Round-tripped through the BPMN extensionElements and the DEXPI export.
         </div>
@@ -1151,18 +1142,18 @@ const ComponentSchemaDrivenForm: React.FC<ComponentSchemaDrivenFormProps> = ({ e
           <div
             key={i}
             style={{
-              border: '1px solid #ddd',
+              border: '1px solid var(--line)',
               borderRadius: '4px',
               padding: '0.5em 0.6em',
               marginBottom: '0.4em',
-              background: '#fafafa',
+              background: 'var(--surface-2)',
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.4em' }}>
               <strong style={{ fontFamily: 'monospace' }}>{p.name || '(unnamed)'}</strong>
               <button
                 onClick={() => removeAdHoc(i)}
-                style={{ border: 'none', background: 'transparent', color: '#a44', cursor: 'pointer', fontSize: '1em' }}
+                style={{ border: 'none', background: 'transparent', color: 'var(--bad)', cursor: 'pointer', fontSize: '1em' }}
                 title="Remove this property"
               >
                 ×

@@ -164,9 +164,9 @@ const STEPS: TourStep[] = [
   {
     id: 'classify',
     title: 'Give it a class',
-    body: 'Click the task and pick a class in the DEXPI Type dropdown, for example Mixing.',
-    why: 'The class decides which properties and ports the step carries. The lists come straight from the DEXPI 2.0 model.',
-    targets: ['[data-tour="dexpi-type-select"]', '.properties-panel'],
+    body: 'Click the step and pick a class in the DEXPI Type dropdown, for example Mixing.',
+    why: 'The class decides which properties and ports the step carries. The lists come straight from the chosen DEXPI version.',
+    targets: ['[data-tour="dexpi-type-select"]', '.canvas-container'],
     placement: 'left',
     isDone: (r, b) =>
       r.getAll().some((e: any) => isTask(e) && !b.specificIds.has(e.id) && hasSpecificClass(e)),
@@ -174,9 +174,9 @@ const STEPS: TourStep[] = [
   {
     id: 'attributes',
     title: 'Fill in what you know',
-    body: 'Set the properties below the type. Add Attribute adds a project-specific one, for example DesignMargin. Press Next when done.',
+    body: 'Set the properties below the type. Add Attribute adds a project-specific one, for example DesignMargin with the value 1.2. Press Next when done.',
     why: 'Custom names export as extensions; a Profile will declare them later in this tour.',
-    targets: ['[data-tour="add-attribute"]', '.properties-panel'],
+    targets: ['[data-tour="add-attribute"]', '.canvas-container'],
     placement: 'left',
   },
   {
@@ -200,7 +200,7 @@ const STEPS: TourStep[] = [
   {
     id: 'ports',
     title: 'See the ports',
-    body: 'Toggle Ports in the toolbar; toggle again to hide them.',
+    body: 'Switch on Ports in the top bar; switch it off again to hide them.',
     why: 'They stay in the model either way.',
     targets: ['[data-tour="ports-toggle"]'],
     placement: 'bottom',
@@ -219,7 +219,7 @@ const STEPS: TourStep[] = [
     title: 'Make it a measurement',
     body: 'Click it and set its DEXPI Type to MeasuringProcessVariable.',
     why: 'ControllingProcessVariable and ConveyingSignal work the same way.',
-    targets: ['[data-tour="dexpi-type-select"]', '.properties-panel'],
+    targets: ['[data-tour="dexpi-type-select"]', '.canvas-container'],
     placement: 'left',
     isDone: (r, b) =>
       r
@@ -261,7 +261,7 @@ const STEPS: TourStep[] = [
     title: 'Pick the variable',
     body: 'Click the data object and choose the variable, for example Temperature.',
     why: 'The list is what DEXPI defines for this step class. Custom is an extension until a Profile declares it.',
-    targets: ['#dop-property', '@@resolve', '.properties-panel'],
+    targets: ['#dop-property', '@@resolve', '.canvas-container'],
     placement: 'left',
     resolveTarget: (modeler: any) => {
       const registry = modeler.get('elementRegistry');
@@ -284,7 +284,7 @@ const STEPS: TourStep[] = [
   {
     id: 'strict',
     title: 'Turn on Strict mode',
-    body: 'Open the DEXPI menu and switch on Strict validation.',
+    body: 'Open the Check menu and switch on strict validation.',
     why: 'Five information-model checks on top of the XSD. Findings never block an export.',
     targets: ['[data-tour="strict-toggle"]', '[data-tour="dexpi-menu"]'],
     placement: 'left',
@@ -322,7 +322,7 @@ const STEPS: TourStep[] = [
   {
     id: 'import-profile',
     title: 'Import it back',
-    body: 'DEXPI menu, Import Profile, pick the file you just downloaded.',
+    body: 'Check menu, Import Profile, pick the file you just downloaded.',
     why: 'Profiles live per session; import again after a reload.',
     targets: ['[data-tour="import-profile"]', '[data-tour="dexpi-menu"]'],
     placement: 'left',
@@ -331,7 +331,7 @@ const STEPS: TourStep[] = [
   {
     id: 'round-trip',
     title: 'Done',
-    body: 'Run Validate now again: the findings are gone. Export DEXPI XML ships it.',
+    body: 'Run Validate now again: the findings are gone. Export writes the DEXPI XML.',
     why: 'Draw, classify, wire, validate, declare, exchange.',
     targets: ['[data-tour="export-dexpi"]'],
     placement: 'bottom',
@@ -419,6 +419,9 @@ export function GuidedTour({ active, modeler: modelerProp, onExit }: GuidedTourP
       const vw = window.innerWidth;
       const vh = window.innerHeight;
       const bh = bubble.offsetHeight || 180;
+      const edge = (selector: string) => document.querySelector(selector)?.getBoundingClientRect();
+      // The bubble never covers the top bar, which later steps point at.
+      const minTop = (edge('.topbar')?.bottom ?? 0) + GAP;
       let left: number;
       let top: number;
 
@@ -454,26 +457,28 @@ export function GuidedTour({ active, modeler: modelerProp, onExit }: GuidedTourP
           ring.style.height = `${rect.height + 10}px`;
         }
         // Anchors on the canvas (the canvas itself or a diagram shape):
-        // park the bubble at the canvas's top-right, next to the panel —
+        // park the bubble at the canvas's top-right, beside the side panel —
         // never over the modeling area. The ring keeps marking the anchor.
         const canvasEl = document.querySelector('.canvas-container');
         if (canvasEl && (target === canvasEl || canvasEl.contains(target))) {
           const c = canvasEl.getBoundingClientRect();
-          left = c.right - BUBBLE_WIDTH - GAP;
-          top = c.top + GAP;
-          left = Math.max(8, Math.min(left, vw - BUBBLE_WIDTH - 8));
-          top = Math.max(8, Math.min(top, vh - bh - 8));
+          const right = vw > 820 ? edge('.inspector')?.left ?? c.right : c.right;
+          left = Math.max(8, Math.min(right - BUBBLE_WIDTH - GAP, vw - BUBBLE_WIDTH - 8));
+          top = Math.max(8, Math.min(minTop, vh - bh - 8));
           bubble.style.left = `${left}px`;
           bubble.style.top = `${top}px`;
           return;
         }
+        // Beside the whole panel, menu or dialog the target sits in, so the
+        // bubble does not cover the rest of it.
+        const host = target.closest('.inspector, .menu-panel, .dialog')?.getBoundingClientRect() ?? rect;
         switch (current.placement) {
           case 'right':
             left = rect.right + GAP;
             top = rect.top + rect.height / 2 - bh / 2;
             break;
           case 'left':
-            left = rect.left - BUBBLE_WIDTH - GAP;
+            left = host.left - BUBBLE_WIDTH - GAP;
             top = rect.top + rect.height / 2 - bh / 2;
             break;
           case 'bottom':
@@ -493,7 +498,7 @@ export function GuidedTour({ active, modeler: modelerProp, onExit }: GuidedTourP
       }
 
       left = Math.max(8, Math.min(left, vw - BUBBLE_WIDTH - 8));
-      top = Math.max(8, Math.min(top, vh - bh - 8));
+      top = Math.max(8, Math.min(Math.max(top, minTop), vh - bh - 8));
       bubble.style.left = `${left}px`;
       bubble.style.top = `${top}px`;
     };
@@ -612,14 +617,15 @@ export function GuidedTour({ active, modeler: modelerProp, onExit }: GuidedTourP
           pointerEvents: 'none',
           userSelect: 'none',
           WebkitUserSelect: 'none',
-          border: '2px solid #3498db',
+          border: '2px solid var(--focus)',
           borderRadius: '8px',
-          boxShadow: '0 0 0 4px rgba(52, 152, 219, 0.2)',
+          boxShadow: '0 0 0 4px var(--focus-soft)',
           transition: 'all 0.15s ease',
         }}
       />
       <div
         ref={bubbleRef}
+        className="tour-bubble"
         role="dialog"
         aria-label={step.title}
         style={{
@@ -627,11 +633,6 @@ export function GuidedTour({ active, modeler: modelerProp, onExit }: GuidedTourP
           zIndex: 1200,
           width: `${BUBBLE_WIDTH}px`,
           boxSizing: 'border-box',
-          background: '#fff',
-          color: '#222',
-          border: '1px solid #ccd4d8',
-          borderRadius: '10px',
-          boxShadow: '0 8px 24px rgba(0,0,0,0.18)',
           padding: '0.8em 1em',
           fontSize: '0.88rem',
           lineHeight: 1.45,
@@ -642,8 +643,8 @@ export function GuidedTour({ active, modeler: modelerProp, onExit }: GuidedTourP
           WebkitUserSelect: 'none',
         }}
       >
-        <div aria-hidden="true" style={{ height: '3px', borderRadius: '2px', background: '#E2E8F0', marginBottom: '0.6em', overflow: 'hidden' }}>
-          <div style={{ width: `${Math.round(((stepIndex + 1) / STEPS.length) * 100)}%`, height: '100%', background: '#0E7490', transition: 'width .25s' }} />
+        <div aria-hidden="true" style={{ height: '3px', borderRadius: '2px', background: 'var(--line)', marginBottom: '0.6em', overflow: 'hidden' }}>
+          <div style={{ width: `${Math.round(((stepIndex + 1) / STEPS.length) * 100)}%`, height: '100%', background: 'var(--focus)', transition: 'width .25s' }} />
         </div>
         <div
           onMouseDown={startBubbleDrag}
@@ -660,7 +661,7 @@ export function GuidedTour({ active, modeler: modelerProp, onExit }: GuidedTourP
               border: 'none',
               background: 'none',
               cursor: 'pointer',
-              color: '#888',
+              color: 'var(--ink-2)',
               fontSize: '1rem',
               lineHeight: 1,
               padding: '0 0 0 0.4em',
@@ -669,12 +670,12 @@ export function GuidedTour({ active, modeler: modelerProp, onExit }: GuidedTourP
             ×
           </button>
         </div>
-        <div style={{ marginTop: '0.45em', color: '#222' }}>{step.body}</div>
+        <div style={{ marginTop: '0.45em', color: 'var(--ink)' }}>{step.body}</div>
         {step.why && (
-          <div style={{ marginTop: '0.35em', fontSize: '0.8rem', color: '#64748B', lineHeight: 1.4 }}>{step.why}</div>
+          <div style={{ marginTop: '0.35em', fontSize: '0.8rem', color: 'var(--ink-2)', lineHeight: 1.4 }}>{step.why}</div>
         )}
         {step.isDone && (
-          <div style={{ marginTop: '0.45em', fontSize: '0.78rem', color: '#3498db' }}>
+          <div style={{ marginTop: '0.45em', fontSize: '0.78rem', color: 'var(--focus)' }}>
             Advances by itself when done.
           </div>
         )}
@@ -698,7 +699,7 @@ export function GuidedTour({ active, modeler: modelerProp, onExit }: GuidedTourP
           >
             Back
           </button>
-          <span style={{ fontSize: '0.78rem', color: '#888' }}>
+          <span style={{ fontSize: '0.78rem', color: 'var(--ink-2)' }}>
             {stepIndex + 1} / {STEPS.length}
           </span>
           <button

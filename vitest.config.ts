@@ -6,6 +6,7 @@ export default defineConfig({
     // without the ERR_REQUIRE_ESM issue that vitest's bundled jsdom causes via
     // the @exodus/bytes → html-encoding-sniffer dependency chain.
     environment: 'happy-dom',
+    setupFiles: ['./vitest.setup.ts'],
     include: ['src/**/*.test.ts', 'src/**/*.spec.ts'],
     exclude: ['node_modules', 'dist'],
     coverage: {

@@ -1,39 +1,14 @@
 import React from 'react';
+import { Fold } from '../ui/Fold';
 import type { DexpiElement, DexpiPort, DexpiStream } from '../dexpi/moddle';
 import { DexpiProcessClassRegistry } from '../transformer/DexpiProcessClassRegistry';
 import { findAllMaterialStatesContainers } from '../utils/materialContainers';
 import { isMaterialState, materialEntries, setReference, streamOf } from '../utils/materialStore';
-import { buildCanonicalScalarValue, readCanonicalScalar } from '../dexpi/moddle/qualifiedValue';
+import { attrsToCanonicalCarriers, isMarkedRequired, readAttributesFromDexpiElement } from '../dexpi/moddle/attributeCarriers';
+import { readCanonicalScalar } from '../dexpi/moddle/qualifiedValue';
 import { modelRegistry } from '../dexpi/modelSources';
+import { RequiredField } from './RequiredField';
 import type { DexpiVersion } from '../transformer/dexpiVersions';
-
-/**
- * Look up whether a property is required (lower>=1) on a class via the
- * registry, and resolve where the requirement came from (DEXPI vs a loaded
- * Profile). Returns null when the property is optional or the class isn't
- * in the registry. Used by the attribute editors to lock the
- * "Required in generated Profile" checkbox in the bottom-right cell of
- * the four-quadrant rule:
- *   user box ☐ + DEXPI/Profile lower>=1 → cannot be unset; Profiles
- *                                          narrow but never loosen.
- */
-type RequiredSource = { source: 'dexpi' | 'profile'; sourceName: string };
-function lookupRequiredSource(
-  registry: DexpiProcessClassRegistry,
-  className: string,
-  propName: string,
-): RequiredSource | null {
-  if (!registry.isValidClass(className)) return null;
-  const props = registry.getProperties(className);
-  const prop = props.find(p => p.name === propName);
-  if (!prop || prop.lower < 1) return null;
-  const declaringClass = registry.getClass(prop.declaredOn);
-  const src = declaringClass?.sourceFile ?? '';
-  if (src === 'Process.xml' || src === 'Core.xml') {
-    return { source: 'dexpi', sourceName: src.replace(/\.xml$/, '') };
-  }
-  return { source: 'profile', sourceName: src || '(unknown profile)' };
-}
 
 /**
  * Properties the transformer auto-emits without the user needing to
@@ -409,190 +384,6 @@ const UnitField: React.FC<{
 };
 
 /**
- * Read ProcessStep attributes from a moddle `dexpi:Element`, supporting
- * BOTH the legacy flat `<dexpi:attribute>` shape AND the canonical-carrier
- * shape (`<dexpi:data property="X">v</dexpi:data>` for plain attrs and
- * `<dexpi:components property="X"><dexpi:object type="Core/QualifiedValue">…
- * </dexpi:object></dexpi:components>` for measurement attrs).
- *
- * Canonical shape mirrors what MaterialComponent and Stream already use;
- * this reader brings ProcessStep onto the same convention. Legacy reads
- * are still supported so older saves continue to load — the canonical
- * shape wins when both forms exist on the same element (transition state).
- */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function readAttributesFromDexpiElement(dexpiElement: any): any[] {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const out: any[] = [];
-
-  // Canonical: flat data carriers (enum literals, boolean flags, simple strings).
-  const dataChildren = Array.isArray(dexpiElement.data) ? dexpiElement.data : [];
-  for (const d of dataChildren) {
-    const propName = d.property ?? d.$attrs?.property ?? '';
-    const body = d.body ?? d.$body ?? d._ ?? '';
-    if (!propName) continue;
-    out.push({ name: propName, value: String(body) });
-  }
-
-  // Canonical: composition carriers with QualifiedValue inner — measurement
-  // attrs with optional Value+Unit+Provenance+Range+Scope+UnitReference and
-  // an optional References>QuantityKindReference sibling for the attribute URI.
-  const componentsChildren = Array.isArray(dexpiElement.components) ? dexpiElement.components : [];
-  for (const carrier of componentsChildren) {
-    const propName = carrier.property ?? carrier.$attrs?.property ?? '';
-    if (!propName) continue;
-    const objs = carrier.objects ?? carrier.$children ?? [];
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const qv = (Array.isArray(objs) ? objs : []).find((o: any) =>
-      (o.$type || '').toLowerCase().includes('object') &&
-      (o.type === 'Core/QualifiedValue' || o.$attrs?.type === 'Core/QualifiedValue')
-    );
-    if (!qv) continue;
-    const qvData = Array.isArray(qv.data) ? qv.data : (qv.$children ?? []);
-    // Value + Unit come from the canonical nested PhysicalQuantity carrier
-    // (with a legacy flat Value/Unit fallback). The non-conformant
-    // UnitReference Data child is no longer read or written (D6).
-    const { value: scalarValue, unit } = readCanonicalScalar(qvData);
-    const value = scalarValue;
-    let scope: string | undefined;
-    let range: string | undefined;
-    let provenance: string | undefined;
-    for (const dc of qvData) {
-      const dp = dc.property ?? dc.$attrs?.property;
-      const dv = (dc.body ?? dc.$body ?? '').toString().trim();
-      if (dp === 'Scope') scope = dv;
-      else if (dp === 'Range') range = dv;
-      else if (dp === 'Provenance') provenance = dv;
-    }
-    let nameUri: string | undefined;
-    const qvRefs = Array.isArray(qv.references) ? qv.references : [];
-    for (const r of qvRefs) {
-      const rp = r.property ?? r.$attrs?.property;
-      if (rp === 'QuantityKindReference') {
-        nameUri = r.objects ?? r.uidRef ?? r.$attrs?.objects ?? r.$attrs?.uidRef;
-        break;
-      }
-    }
-    const required = carrier.required === true || carrier.$attrs?.required === 'true';
-    out.push({
-      name: propName,
-      value,
-      ...(unit !== undefined ? { unit } : {}),
-      ...(nameUri !== undefined ? { nameUri } : {}),
-      ...(scope !== undefined ? { scope } : {}),
-      ...(range !== undefined ? { range } : {}),
-      ...(provenance !== undefined ? { provenance } : {}),
-      ...(required ? { required: true } : {}),
-    });
-  }
-
-  return out;
-}
-
-/**
- * Convert the panel's attribute-array view into canonical-carrier moddle
- * children. Returns `{ data, components }` for assignment onto a moddle
- * `dexpi:Element`.
- *
- * Kind dispatch is **schema-driven**: each attribute's declared kind comes
- * from `registry.getProperties(className)`. Schema-data → flat
- * `<dexpi:data property="X">v</dexpi:data>`; schema-composition →
- * QualifiedValue-shaped `<dexpi:components property="X"><dexpi:object
- * type="Core/QualifiedValue">…</dexpi:object></dexpi:components>` carrier
- * (same canonical-extension shape streams + MaterialComponent emit).
- *
- * For project-extension property names the registry doesn't declare (custom
- * authoring beyond Process.xml's vocabulary), kind falls back to a presence
- * heuristic — any unit / URI / scope-range-provenance metadata implies the
- * author intended a measurement. The heuristic only fires on unknown
- * names; schema-declared dispatch is the primary path.
- *
- * Empty rows (no name or no value) are dropped silently.
- */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function attrsToCanonicalCarriers(
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  attrs: any[],
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  moddle: any,
-  registry: DexpiProcessClassRegistry | null,
-  className: string,
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-): { data: any[]; components: any[] } {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const data: any[] = [];
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const components: any[] = [];
-  const buildData = (property: string, body: string) =>
-    moddle.create('dexpi:Data', { property, body });
-
-  // Schema-driven kind lookup. Map property name → declared kind from the
-  // registry. Empty when the registry doesn't know the class (e.g. custom-
-  // typed steps falling back to heuristics until a Profile is loaded).
-  const declaredKindByName = new Map<string, 'data' | 'composition' | 'reference'>();
-  if (registry && registry.isValidClass(className)) {
-    for (const p of registry.getProperties(className)) {
-      declaredKindByName.set(p.name, p.kind);
-    }
-  }
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const resolveKind = (attr: any): 'data' | 'composition' => {
-    const declared = declaredKindByName.get(attr.name);
-    if (declared === 'composition') return 'composition';
-    if (declared === 'data' || declared === 'reference') return 'data';
-    // Unknown property name (project-extension). Fall back to a presence
-    // heuristic — any measurement-oriented metadata implies the author
-    // intended a QualifiedValue carrier. Pure flat name+value emits as
-    // a Data carrier.
-    return (attr.unit || attr.nameUri ||
-            attr.scope || attr.range || attr.provenance) ? 'composition' : 'data';
-  };
-
-  for (const attr of attrs) {
-    if (!attr?.name || !attr?.value) continue;
-    if (resolveKind(attr) === 'data') {
-      data.push(buildData(attr.name, attr.value));
-      continue;
-    }
-    // Composition carrier with QV inner — same canonical-extension shape
-    // streams + MaterialComponent already emit. The unit-bearing Value is
-    // wrapped in the nested PhysicalQuantity carrier (canonical everywhere);
-    // the non-conformant UnitReference Data child is no longer emitted (D6).
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const qvData: any[] = [
-      buildCanonicalScalarValue(moddle, attr.value, attr.unit),
-      // DisplayText (lower=1 on Core/QualifiedValue per Core.xml). Derive
-      // deterministically from value + unit so the cardinality validator
-      // stays clean on emit. Same convention transformer.ts and the
-      // MaterialComponent path already use.
-      buildData('DisplayText', attr.unit ? `${attr.value} ${attr.unit}` : attr.value),
-    ];
-    if (attr.scope) qvData.push(buildData('Scope', attr.scope));
-    if (attr.range) qvData.push(buildData('Range', attr.range));
-    if (attr.provenance) qvData.push(buildData('Provenance', attr.provenance));
-    const qvObjectProps: Record<string, unknown> = {
-      type: 'Core/QualifiedValue',
-      data: qvData,
-    };
-    if (attr.nameUri) {
-      qvObjectProps.references = [
-        moddle.create('dexpi:References', {
-          property: 'QuantityKindReference',
-          objects: attr.nameUri,
-        }),
-      ];
-    }
-    const carrierProps: Record<string, unknown> = {
-      property: attr.name,
-      objects: [moddle.create('dexpi:Object', qvObjectProps)],
-    };
-    if (attr.required) carrierProps.required = true;
-    components.push(moddle.create('dexpi:Components', carrierProps));
-  }
-  return { data, components };
-}
-
-/**
  * Map a BPMN-side `<dexpi:stream streamType="...">` discriminator to the
  * DEXPI class the transformer emits for it. Mirrors the same map in
  * BpmnToDexpiTransformer.streamTypeToDexpiClass and DexpiProfileGenerator's
@@ -941,6 +732,8 @@ export const DexpiPropertiesPanel: React.FC<DexpiPropertiesPanelProps> = ({ elem
     updateDexpiElement({ uid: newUid });
   };
 
+  // Row key of the port just added: its row starts open.
+  const [addedPort, setAddedPort] = React.useState('');
   const addPort = () => {
     const moddle = modeler.get('moddle');
     const newPort = moddle.create('dexpi:Port', {
@@ -1190,7 +983,6 @@ export const DexpiPropertiesPanel: React.FC<DexpiPropertiesPanelProps> = ({ elem
         // Minimal fallback for any other host of this panel.
         return (
           <div className="dexpi-properties-panel">
-            <h3>Process Variable</h3>
             {name && (
               <div className="property-group">
                 <label>Variable name: <strong>{name}</strong></label>
@@ -1202,8 +994,7 @@ export const DexpiPropertiesPanel: React.FC<DexpiPropertiesPanelProps> = ({ elem
 
       return (
         <div className="dexpi-properties-panel">
-          <h3>Material / Simulation Data</h3>
-          <div style={{ padding: '8px', backgroundColor: '#f3e5f5', borderRadius: '4px', fontSize: '0.85rem', color: '#6a1b9a' }}>
+          <div className="notice">
             MaterialTemplate or simulation case — edit via the <strong>Materials panel</strong> in the toolbar.
           </div>
           {name && <div className="property-group" style={{ marginTop: '12px' }}><label>Name: <strong>{name}</strong></label></div>}
@@ -1215,21 +1006,14 @@ export const DexpiPropertiesPanel: React.FC<DexpiPropertiesPanelProps> = ({ elem
 
   return (
     <div className="dexpi-properties-panel">
-      <h3>DEXPI Properties</h3>
-      
       {/* Status banner */}
-      {hasData && dexpiType && isKnownClass(dexpiType) && !isCustomType && (
-        <div style={{ padding: '8px', backgroundColor: '#e8f5e9', borderRadius: '4px', marginBottom: '12px', fontSize: '0.85rem' }}>
-          ✓ DEXPI type: <strong>{dexpiType}</strong>
-        </div>
-      )}
       {hasData && isCustomType && customTypeName && (
-        <div style={{ padding: '8px', backgroundColor: '#fff8e1', borderRadius: '4px', marginBottom: '12px', fontSize: '0.85rem', color: '#e65100' }}>
+        <div className="notice notice-warn">
           ⚠ Custom type — not a standard DEXPI 2.0 class
         </div>
       )}
       {hasData && !dexpiType && !isCustomType && (
-        <div style={{ padding: '8px', backgroundColor: '#fff8e1', borderRadius: '4px', marginBottom: '12px', fontSize: '0.85rem', color: '#795548' }}>
+        <div className="notice notice-warn">
           ⚠ No type selected — choose a DEXPI class or enter a custom type
         </div>
       )}
@@ -1323,7 +1107,7 @@ export const DexpiPropertiesPanel: React.FC<DexpiPropertiesPanelProps> = ({ elem
             />
           </label>
           <label style={{ marginTop: '8px', display: 'block' }}>
-            Supertype (parent DEXPI class) <span style={{ color: '#c0392b' }}>*</span>:
+            Supertype (parent DEXPI class) <span style={{ color: 'var(--bad)' }}>*</span>:
             <select
               value={customSuperType}
               onChange={(e) => {
@@ -1333,7 +1117,7 @@ export const DexpiPropertiesPanel: React.FC<DexpiPropertiesPanelProps> = ({ elem
               }}
               aria-required="true"
               aria-invalid={!customSuperType}
-              style={!customSuperType ? { borderColor: '#c0392b', outline: '1px solid #f5c6cb' } : undefined}
+              style={!customSuperType ? { borderColor: 'var(--bad)', outline: '1px solid var(--bad-bg)' } : undefined}
             >
               <option value="">Select parent class...</option>
               {dropdownClasses.map(cls => (
@@ -1342,12 +1126,12 @@ export const DexpiPropertiesPanel: React.FC<DexpiPropertiesPanelProps> = ({ elem
             </select>
           </label>
           {!customSuperType && (
-            <div style={{ fontSize: '0.78rem', color: '#c0392b', marginTop: '3px', fontWeight: 600 }}>
+            <div style={{ fontSize: '0.78rem', color: 'var(--bad)', marginTop: '3px', fontWeight: 600 }}>
               Required for custom classes. Without a supertype the export falls back to
               generic <code>ProcessStep</code> and the custom class name is lost on reload.
             </div>
           )}
-          <div style={{ fontSize: '0.78rem', color: '#555', marginTop: '3px' }}>
+          <div style={{ fontSize: '0.78rem', color: 'var(--ink-2)', marginTop: '3px' }}>
             Pick the closest DEXPI class your custom class extends. The Profile generator
             emits <code>&lt;ConcreteClass name="{customTypeName || '...'}" superTypes="..."/&gt;</code>
             with this supertype; loading the generated Profile makes the class known to the
@@ -1367,7 +1151,7 @@ export const DexpiPropertiesPanel: React.FC<DexpiPropertiesPanelProps> = ({ elem
               style={{ fontFamily: 'monospace', fontSize: '0.88em' }}
             />
           </label>
-          <div style={{ fontSize: '0.78rem', color: '#555', marginTop: '3px' }}>
+          <div style={{ fontSize: '0.78rem', color: 'var(--ink-2)', marginTop: '3px' }}>
             URI referencing the class in an external RDL (ISO 15926, OntoCAPE, company RDL).
             Stored as <code>ReferenceUri</code> in the DEXPI output.
           </div>
@@ -1439,7 +1223,7 @@ export const DexpiPropertiesPanel: React.FC<DexpiPropertiesPanelProps> = ({ elem
               placeholder="Enter unique ID..."
             />
           </label>
-          <div style={{ fontSize: '0.78rem', color: '#555', marginTop: '3px' }}>
+          <div style={{ fontSize: '0.78rem', color: 'var(--ink-2)', marginTop: '3px' }}>
             Internal cross-reference id used in the DEXPI XML serialization
             (the <code>id="..."</code> attribute on the emitted{' '}
             <code>&lt;Object&gt;</code>). Stable; only edit if you need a
@@ -1449,17 +1233,24 @@ export const DexpiPropertiesPanel: React.FC<DexpiPropertiesPanelProps> = ({ elem
       </details>
 
       <div className="property-group">
-        <h4>Ports ({ports.length})</h4>
-        <button onClick={addPort} className="btn-add-port">Add Port</button>
+        <div className="section-head">
+          <h4>Ports <span>{ports.length}</span></h4>
+          <button onClick={() => { setAddedPort(`${element.id}:${ports.length}`); addPort(); }} className="btn-add-port">Add Port</button>
+        </div>
         
-        {ports.map((port) => (
-          <div key={port.portId} className="port-item">
-            <div className="port-header">
+        {ports.map((port, portIndex) => (
+          <Fold
+            // The port's position, not its id: editing the id must not
+            // rebuild the row under the cursor.
+            key={`${element.id}:${portIndex}`}
+            defaultOpen={addedPort === `${element.id}:${portIndex}`}
+            summary={<>
+              <i className="port-dot" data-type={port.portType || (port as any).type} data-direction={port.direction} />
               <strong>{port.name}</strong>
-              {isPortConnected(port) && <span style={{ fontSize: '0.8em', color: '#666', marginLeft: '8px' }}>connected</span>}
-              <button onClick={() => removePort(port.portId)} className="btn-remove">×</button>
-            </div>
-            
+              <span className="port-note">{port.direction}{isPortConnected(port) ? '' : ', not connected'}</span>
+              <button onClick={() => removePort(port.portId)} className="btn-remove" aria-label={`Remove ${port.name}`} title="Remove">×</button>
+            </>}
+          >
             <label>
               Port ID (for stream references):
               <input 
@@ -1673,7 +1464,7 @@ export const DexpiPropertiesPanel: React.FC<DexpiPropertiesPanelProps> = ({ elem
                     ))}
                   </select>
                   {port.subReference && (
-                    <span style={{ fontSize: '0.8em', color: '#4a7c4e', marginTop: '2px', display: 'block' }}>
+                    <span style={{ fontSize: '0.8em', color: 'var(--ok-ink)', marginTop: '2px', display: 'block' }}>
                       ✓ Linked → {port.subReference}
                     </span>
                   )}
@@ -1820,7 +1611,7 @@ export const DexpiPropertiesPanel: React.FC<DexpiPropertiesPanelProps> = ({ elem
                   </select>
                   {(port as any).superReference && (
                     <span style={{
-                      fontSize: '0.8em', color: '#4a7c4e',
+                      fontSize: '0.8em', color: 'var(--ok-ink)',
                       marginTop: '2px', display: 'block',
                     }}>
                       ✓ Bound to parent → {(port as any).superReference}
@@ -1831,7 +1622,7 @@ export const DexpiPropertiesPanel: React.FC<DexpiPropertiesPanelProps> = ({ elem
             })()}
 
             {isPortConnected(port) && (
-              <div style={{ fontSize: '0.85em', color: '#666', fontStyle: 'italic', marginTop: '8px' }}>
+              <div style={{ fontSize: '0.85em', color: 'var(--ink-2)', fontStyle: 'italic', marginTop: '8px' }}>
                 Position automatically determined by connection
               </div>
             )}
@@ -1848,7 +1639,7 @@ export const DexpiPropertiesPanel: React.FC<DexpiPropertiesPanelProps> = ({ elem
               registry={augmentedRegistry}
               onPortChange={(updates) => updatePort(port.portId, updates as any)}
             />
-          </div>
+          </Fold>
         ))}
       </div>
 
@@ -1867,6 +1658,7 @@ export const DexpiPropertiesPanel: React.FC<DexpiPropertiesPanelProps> = ({ elem
           element={element}
           modeler={modeler}
           registry={augmentedRegistry}
+          dexpiVersion={dexpiVersion}
           className={dexpiType || 'ProcessStep'}
         />
       )}
@@ -1879,8 +1671,9 @@ const ProcessStepAttributesSection: React.FC<{
   element: any;
   modeler: any;
   registry: DexpiProcessClassRegistry | null;
+  dexpiVersion?: DexpiVersion;
   className: string;
-}> = ({ element, modeler, registry, className }) => {
+}> = ({ element, modeler, registry, dexpiVersion, className }) => {
   const [attributes, setAttributes] = React.useState<any[]>([]);
 
   React.useEffect(() => {
@@ -1924,7 +1717,6 @@ const ProcessStepAttributesSection: React.FC<{
     const placeholders = needed.map(propName => ({
       name: propName,
       value: '',
-      required: true,
     }));
     const updated = [...attributes, ...placeholders];
     setAttributes(updated);
@@ -1932,6 +1724,8 @@ const ProcessStepAttributesSection: React.FC<{
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [attributes, className, registry, element]);
 
+  // Row key of the attribute just added: its row starts open.
+  const [addedAttribute, setAddedAttribute] = React.useState('');
   const addAttribute = () => {
     const newAttr = {
       name: `Attribute ${attributes.length + 1}`,
@@ -2018,16 +1812,21 @@ const ProcessStepAttributesSection: React.FC<{
 
   return (
     <div className="property-group">
-      <h4>Attributes ({attributes.length})</h4>
-      <button onClick={addAttribute} className="btn-add-port" data-tour="add-attribute">Add Attribute</button>
+      <div className="section-head">
+        <h4>Attributes <span>{attributes.length}</span></h4>
+        <button onClick={() => { setAddedAttribute(`${element.id}:${attributes.length}`); addAttribute(); }} className="btn-add-port" data-tour="add-attribute">Add Attribute</button>
+      </div>
       
       {attributes.map((attr, index) => (
-        <div key={index} className="port-item">
-          <div className="port-header">
+        <Fold
+          key={`${element.id}:${index}`}
+          defaultOpen={addedAttribute === `${element.id}:${index}`}
+          summary={<>
             <strong>{attr.name}</strong>
-            <button onClick={() => removeAttribute(index)} className="btn-remove">×</button>
-          </div>
-          
+            <span className="port-note">{[attr.value, attr.unit].filter(Boolean).join(' ')}</span>
+            <button onClick={() => removeAttribute(index)} className="btn-remove" aria-label={`Remove ${attr.name}`} title="Remove">×</button>
+          </>}
+        >
           <AttributeNameValueRow
             attr={attr}
             registry={registry}
@@ -2093,45 +1892,15 @@ const ProcessStepAttributesSection: React.FC<{
             </select>
           </label>
 
-          {(() => {
-            // Lock the box when the property is already required (lower>=1)
-            // by DEXPI or a loaded Profile — Profiles narrow but never
-            // loosen, so the user cannot un-require it via this UI.
-            const lock = attr.name && registry
-              ? lookupRequiredSource(registry, className, attr.name)
-              : null;
-            const lockedOn = lock !== null;
-            return (
-              <>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '6px' }}>
-                  <input
-                    type="checkbox"
-                    checked={lockedOn ? true : !!attr.required}
-                    disabled={lockedOn}
-                    onChange={(e) => updateAttribute(index, { required: e.target.checked || undefined })}
-                  />
-                  <span style={lockedOn ? { color: '#555' } : undefined}>
-                    Required in generated Profile
-                  </span>
-                </label>
-                {lockedOn && (
-                  <div style={{ fontSize: '0.75rem', color: '#555', marginTop: '2px', marginLeft: '22px' }}>
-                    {lock!.source === 'dexpi'
-                      ? `Required by DEXPI (${lock!.sourceName}) — Profiles narrow but never loosen, so this cannot be unset.`
-                      : `Required by loaded Profile "${lock!.sourceName}" — to override, regenerate without that Profile loaded.`}
-                  </div>
-                )}
-                {!lockedOn && attr.required && (
-                  <div style={{ fontSize: '0.75rem', color: '#555', marginTop: '2px', marginLeft: '22px' }}>
-                    The Profile generator will narrow this property's lower bound to 1
-                    for the wrapping class. DEXPI's lower=0 default is overridden — on
-                    reload, the loaded Profile takes precedence.
-                  </div>
-                )}
-              </>
-            );
-          })()}
-        </div>
+          <RequiredField
+            registry={registry}
+            dexpiVersion={dexpiVersion}
+            className={className}
+            attributeName={attr.name}
+            required={!!attr.required}
+            onChange={(required) => updateAttribute(index, { required })}
+          />
+        </Fold>
       ))}
     </div>
   );
@@ -2214,12 +1983,12 @@ const PortAttributesSection: React.FC<{
   };
 
   return (
-    <div style={{ marginTop: '0.5em', padding: '0.4em 0.5em', background: '#fafafa', borderRadius: '3px', fontSize: '0.9em' }}>
+    <div style={{ marginTop: '0.5em', padding: '0.4em 0.5em', background: 'var(--surface-2)', borderRadius: '3px', fontSize: '0.9em' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
         <button
           type="button"
           onClick={() => setExpanded(!expanded)}
-          style={{ background: 'transparent', border: 'none', cursor: 'pointer', padding: '0', color: '#555' }}
+          style={{ background: 'transparent', border: 'none', cursor: 'pointer', padding: '0', color: 'var(--ink-2)' }}
           title={expanded ? 'Collapse' : 'Expand'}
         >
           {expanded ? '▾' : '▸'} Attributes ({attributes.length})
@@ -2235,13 +2004,13 @@ const PortAttributesSection: React.FC<{
         )}
       </div>
       {expanded && attributes.map((attr, index) => (
-        <div key={index} style={{ marginTop: '0.4em', padding: '0.4em', border: '1px solid #ddd', borderRadius: '3px' }}>
+        <div key={index} style={{ marginTop: '0.4em', padding: '0.4em', border: '1px solid var(--line)', borderRadius: '3px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
             <strong style={{ fontSize: '0.9em' }}>{attr.name || '(unnamed)'}</strong>
             <button
               type="button"
               onClick={() => removeAttribute(index)}
-              style={{ marginLeft: 'auto', cursor: 'pointer', color: '#a44' }}
+              style={{ marginLeft: 'auto', cursor: 'pointer', color: 'var(--bad)' }}
               title="Remove attribute"
             >
               ✕
@@ -2613,7 +2382,7 @@ export const StreamPropertiesPanel: React.FC<StreamPropertiesPanelProps> = ({ el
                   break;
                 }
               }
-              const required = carrier.required === true || carrier.$attrs?.required === 'true';
+              const required = isMarkedRequired(carrier);
               return {
                 name: propertyName,
                 value: scalarValue,
@@ -2625,7 +2394,7 @@ export const StreamPropertiesPanel: React.FC<StreamPropertiesPanelProps> = ({ el
                 qualifier: readData('Qualifier') || 'Average',
                 ...(required ? { required: true } : {}),
               };
-            }).filter((a: any) => a.value);
+            }).filter((a: any) => a.value || a.required);
             // Also pick up canonical flat <dexpi:data property="X">v</dexpi:data>
             // siblings — same shape ProcessStep migration introduced for
             // enum literals / plain strings on Stream-level attrs. Skip
@@ -2636,8 +2405,9 @@ export const StreamPropertiesPanel: React.FC<StreamPropertiesPanelProps> = ({ el
               const body = d.body ?? d.$body ?? d._ ?? '';
               if (!propertyName) return null;
               if (propertyName === 'Identifier' || propertyName === 'Label') return null;
-              if (!body) return null;
-              return { name: propertyName, value: String(body) };
+              const required = isMarkedRequired(d);
+              if (!body && !required) return null;
+              return { name: propertyName, value: String(body), ...(required ? { required: true } : {}) };
             }).filter((a: any) => a);
             const merged = [...carrierAttrs, ...dataAttrs];
             if (merged.length > 0) attrs = merged;
@@ -2966,7 +2736,6 @@ export const StreamPropertiesPanel: React.FC<StreamPropertiesPanelProps> = ({ el
     const placeholders = needed.map(propName => ({
       name: propName,
       value: '',
-      required: true,
     }));
     const updated = [...attributes, ...placeholders];
     setAttributes(updated);
@@ -2977,6 +2746,8 @@ export const StreamPropertiesPanel: React.FC<StreamPropertiesPanelProps> = ({ el
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [attributes, streamClassName, augmentedRegistry, element]);
 
+  // Row key of the attribute just added: its row starts open.
+  const [addedAttribute, setAddedAttribute] = React.useState('');
   const addAttribute = () => {
     const newAttr = {
       name: 'New Attribute',
@@ -3057,12 +2828,11 @@ export const StreamPropertiesPanel: React.FC<StreamPropertiesPanelProps> = ({ el
     // instrumentation activity. Offer orientation instead of dead editors.
     return (
       <div className="stream-properties-panel">
-        <h3>Data Association</h3>
-        <div style={{ padding: '8px', backgroundColor: '#e8f5e9', borderRadius: '4px', marginBottom: '12px', fontSize: '0.85rem', color: '#2e7d32' }}>
+        <div className="notice">
           Part of a measured-variable link: instrumentation activity, data
           object, process step.
         </div>
-        <div style={{ fontSize: '0.85rem', color: '#444', lineHeight: 1.5 }}>
+        <div style={{ fontSize: '0.85rem', color: 'var(--ink-2)', lineHeight: 1.5 }}>
           This connection has no properties of its own. Click the data object
           (the page-like shape) to pick the variable and author its value —
           it exports as a <code>Core/QualifiedValue</code> parameter slot on
@@ -3075,14 +2845,6 @@ export const StreamPropertiesPanel: React.FC<StreamPropertiesPanelProps> = ({ el
 
   return (
     <div className="stream-properties-panel">
-      <h3>Stream Properties</h3>
-      
-      {hasData && (
-        <div style={{ padding: '8px', backgroundColor: '#e8f5e9', borderRadius: '4px', marginBottom: '12px', fontSize: '0.85rem' }}>
-          ✓ Stream has DEXPI data
-        </div>
-      )}
-      
       <div className="property-group">
         <label>
           Stream Name:
@@ -3102,7 +2864,7 @@ export const StreamPropertiesPanel: React.FC<StreamPropertiesPanelProps> = ({ el
       <div className="property-group">
         <label>Stream Type:</label>
         {['bpmn:Association','bpmn:DataOutputAssociation','bpmn:DataInputAssociation'].includes(element.type) ? (
-          <div style={{ padding: '6px 0', fontSize: '0.9rem', color: '#333' }}>
+          <div style={{ padding: '6px 0', fontSize: '0.9rem', color: 'var(--ink)' }}>
             Information Flow
           </div>
         ) : (
@@ -3122,8 +2884,8 @@ export const StreamPropertiesPanel: React.FC<StreamPropertiesPanelProps> = ({ el
       {/* Material State Information — material streams only; an information
           flow between steps carries no material state */}
       {element.type === 'bpmn:SequenceFlow' && (
-      <div className="property-group" style={{ background: '#e3f2fd', padding: '12px', borderRadius: '4px', marginTop: '12px' }}>
-        <h4 style={{ margin: '0 0 8px 0', color: '#1976d2' }}>Material State</h4>
+      <div className="property-group panel-card">
+        <h4>Material State</h4>
         <label style={{ marginBottom: '8px', display: 'block' }}>
           Select State:
           <select 
@@ -3177,9 +2939,9 @@ export const StreamPropertiesPanel: React.FC<StreamPropertiesPanelProps> = ({ el
         <div style={{ fontSize: '0.9rem' }}>
           <div><strong>Label:</strong> {readDexpiData(materialState, 'Label')}</div>
           <div><strong>Identifier:</strong> {readDexpiData(materialState, 'Identifier')}</div>
-          <div><strong>UID:</strong> <code style={{ background: 'rgba(0,0,0,0.1)', padding: '2px 6px', borderRadius: '3px', fontSize: '0.85em' }}>{materialState.uid}</code></div>
+          <div><strong>UID:</strong> <code style={{ background: 'var(--surface-2)', padding: '2px 6px', borderRadius: '3px', fontSize: '0.85em' }}>{materialState.uid}</code></div>
             {(materialState._refProvenance || materialState._refRange) && (
-              <div style={{ marginTop: '8px', padding: '6px', background: 'rgba(255,255,255,0.7)', borderRadius: '3px', fontSize: '0.85rem' }}>
+              <div style={{ marginTop: '8px', padding: '6px', background: 'var(--surface)', borderRadius: '3px', fontSize: '0.85rem' }}>
                 {materialState._refProvenance && <div><strong>Reference Provenance:</strong> {materialState._refProvenance}</div>}
                 {materialState._refRange && <div><strong>Reference Range:</strong> {materialState._refRange}</div>}
               </div>
@@ -3392,7 +3154,7 @@ export const StreamPropertiesPanel: React.FC<StreamPropertiesPanelProps> = ({ el
               if (!moleFlow && fractionValues.length === 0) return null;
 
               return (
-                <div style={{ marginTop: '8px', paddingTop: '8px', borderTop: '1px solid #90caf9' }}>
+                <div style={{ marginTop: '8px', paddingTop: '8px', borderTop: '1px solid var(--line)' }}>
                   <strong>Flow Properties:</strong>
                   {moleFlow && (
                     <div>• Mole Flow: {moleFlow.values[0]} {moleFlow.unit}</div>
@@ -3433,8 +3195,8 @@ export const StreamPropertiesPanel: React.FC<StreamPropertiesPanelProps> = ({ el
           the project. Empty value clears the reference. Material streams
           only, like the Material State block above. */}
       {element.type === 'bpmn:SequenceFlow' && allMaterialTemplates.length > 0 && (
-        <div className="property-group" style={{ background: '#f3e5f5', padding: '12px', borderRadius: '4px', marginTop: '12px' }}>
-          <h4 style={{ margin: '0 0 8px 0', color: '#7b1fa2' }}>Material Template</h4>
+        <div className="property-group panel-card">
+          <h4>Material Template</h4>
           <label>
             Reference:
             <select
@@ -3449,7 +3211,7 @@ export const StreamPropertiesPanel: React.FC<StreamPropertiesPanelProps> = ({ el
             </select>
           </label>
           {materialTemplate && (
-            <div style={{ fontSize: '0.85rem', marginTop: '8px', color: '#555' }}>
+            <div style={{ fontSize: '0.85rem', marginTop: '8px', color: 'var(--ink-2)' }}>
               <div><strong>Identifier:</strong> {readDexpiData(materialTemplate, 'Identifier')}</div>
               <div><strong>Components:</strong> {readDexpiData(materialTemplate, 'NumberOfMaterialComponents')}</div>
               <div><strong>Phases:</strong> {readDexpiData(materialTemplate, 'NumberOfPhases')}</div>
@@ -3459,16 +3221,21 @@ export const StreamPropertiesPanel: React.FC<StreamPropertiesPanelProps> = ({ el
       )}
 
       <div className="property-group">
-        <h4>Stream Attributes ({attributes.length})</h4>
-        <button onClick={addAttribute} className="btn-add-port" data-tour="add-attribute">Add Attribute</button>
+        <div className="section-head">
+          <h4>Stream Attributes <span>{attributes.length}</span></h4>
+          <button onClick={() => { setAddedAttribute(`${element.id}:${attributes.length}`); addAttribute(); }} className="btn-add-port" data-tour="add-attribute">Add Attribute</button>
+        </div>
         
         {attributes.map((attr, index) => (
-          <div key={index} className="port-item">
-            <div className="port-header">
+          <Fold
+            key={`${element.id}:${index}`}
+            defaultOpen={addedAttribute === `${element.id}:${index}`}
+            summary={<>
               <strong>{attr.name}</strong>
-              <button onClick={() => removeAttribute(index)} className="btn-remove">×</button>
-            </div>
-            
+              <span className="port-note">{[attr.value, attr.unit].filter(Boolean).join(' ')}</span>
+              <button onClick={() => removeAttribute(index)} className="btn-remove" aria-label={`Remove ${attr.name}`} title="Remove">×</button>
+            </>}
+          >
             <AttributeNameValueRow
               attr={attr}
               registry={augmentedRegistry}
@@ -3534,42 +3301,15 @@ export const StreamPropertiesPanel: React.FC<StreamPropertiesPanelProps> = ({ el
               </select>
             </label>
 
-            {(() => {
-              const lock = attr.name && augmentedRegistry
-                ? lookupRequiredSource(augmentedRegistry, streamClassName, attr.name)
-                : null;
-              const lockedOn = lock !== null;
-              return (
-                <>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '6px' }}>
-                    <input
-                      type="checkbox"
-                      checked={lockedOn ? true : !!attr.required}
-                      disabled={lockedOn}
-                      onChange={(e) => updateAttribute(index, { required: e.target.checked || undefined })}
-                    />
-                    <span style={lockedOn ? { color: '#555' } : undefined}>
-                      Required in generated Profile
-                    </span>
-                  </label>
-                  {lockedOn && (
-                    <div style={{ fontSize: '0.75rem', color: '#555', marginTop: '2px', marginLeft: '22px' }}>
-                      {lock!.source === 'dexpi'
-                        ? `Required by DEXPI (${lock!.sourceName}) on ${streamClassName} — Profiles narrow but never loosen, so this cannot be unset.`
-                        : `Required by loaded Profile "${lock!.sourceName}" on ${streamClassName} — to override, regenerate without that Profile loaded.`}
-                    </div>
-                  )}
-                  {!lockedOn && attr.required && (
-                    <div style={{ fontSize: '0.75rem', color: '#555', marginTop: '2px', marginLeft: '22px' }}>
-                      The Profile generator will narrow this property's lower bound
-                      to 1 for the Stream's class. DEXPI's lower=0 default is
-                      overridden — on reload, the loaded Profile takes precedence.
-                    </div>
-                  )}
-                </>
-              );
-            })()}
-          </div>
+            <RequiredField
+              registry={augmentedRegistry}
+              dexpiVersion={dexpiVersion}
+              className={streamClassName}
+              attributeName={attr.name}
+              required={!!attr.required}
+              onChange={(required) => updateAttribute(index, { required })}
+            />
+          </Fold>
         ))}
       </div>
 
@@ -3577,8 +3317,8 @@ export const StreamPropertiesPanel: React.FC<StreamPropertiesPanelProps> = ({ el
           this stream binds to. Day-to-day modeling never needs them (ports
           are created and bound automatically), so they sit behind a
           disclosure at the bottom instead of leading the panel. */}
-      <details className="property-group" style={{ marginTop: '12px', borderTop: '1px solid #ddd', paddingTop: '8px' }}>
-        <summary style={{ cursor: 'pointer', fontSize: '0.9rem', fontWeight: 600, color: '#555' }}>
+      <details className="property-group" style={{ marginTop: '12px', borderTop: '1px solid var(--line)', paddingTop: '8px' }}>
+        <summary style={{ cursor: 'pointer', fontSize: '0.9rem', fontWeight: 600, color: 'var(--ink-2)' }}>
           Technical details
         </summary>
         <div style={{ marginTop: '8px' }}>
@@ -3589,7 +3329,7 @@ export const StreamPropertiesPanel: React.FC<StreamPropertiesPanelProps> = ({ el
                 type="text"
                 value={element.businessObject.id || ''}
                 readOnly
-                style={{ backgroundColor: '#f5f5f5', color: '#666' }}
+                style={{ backgroundColor: 'var(--surface-2)', color: 'var(--ink-2)' }}
               />
             </label>
           </div>

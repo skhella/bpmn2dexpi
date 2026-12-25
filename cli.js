@@ -398,9 +398,9 @@ async function main() {
       const probe = generateProfileFromDexpiXml(dexpiXml, reg, { bpmnXml });
       if (probe.declarations > 0) {
         console.error(
-          `ℹ The model uses ${probe.declarations} extension propert${probe.declarations === 1 ? 'y' : 'ies'} ` +
-          `on ${probe.classCount} class${probe.classCount === 1 ? '' : 'es'} that the document (stdout) does not ` +
-          `declare. Write it to a file to get <output basename>.profile.xml next to it, or pass ` +
+          `ℹ The model needs a profile (${probe.declarations} declaration${probe.declarations === 1 ? '' : 's'} ` +
+          `on ${probe.classCount} class${probe.classCount === 1 ? '' : 'es'}) that the document (stdout) does not ` +
+          `carry. Write it to a file to get <output basename>.profile.xml next to it, or pass ` +
           `--generate-profile FILE.`,
         );
       }
