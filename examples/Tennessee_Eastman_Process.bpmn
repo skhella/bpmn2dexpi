@@ -1513,9 +1513,9 @@
               <dexpi:data property="Range">Nominal</dexpi:data>
             </dexpi:object>
           </dexpi:components>
-          <dexpi:components property="MassFlow">
+          <dexpi:components property="ProductionRateGH">
             <dexpi:object type="Core/QualifiedValue">
-              <dexpi:data property="Value"><dexpi:aggregatedDataValue type="Core/PhysicalQuantities.PhysicalQuantity"><dexpi:data property="Unit">KilogramPerHour</dexpi:data><dexpi:data property="Value">1476.0</dexpi:data></dexpi:aggregatedDataValue></dexpi:data>
+              <dexpi:data property="Value"><dexpi:aggregatedDataValue type="Core/PhysicalQuantities.PhysicalQuantity"><dexpi:data property="Unit">KilogramPerHour</dexpi:data><dexpi:data property="Value">14076.0</dexpi:data></dexpi:aggregatedDataValue></dexpi:data>
               <dexpi:data property="Provenance">Specified</dexpi:data>
               <dexpi:data property="Range">Nominal</dexpi:data>
             </dexpi:object>
